@@ -7,7 +7,7 @@ import com.qualcomm.robotcore.util.RobotLog;
  * Schema-driven diag publisher with name/value puts.
  *
  * This is the "robot server" side. It accepts field names and values,
- * checks them against the JSON schema, and sends the data to the laptop.
+ * checks them against the schema, and sends the data to the laptop.
  */
 public class SchemaDiagService implements AutoCloseable {
     private final DiagSchema schema;
@@ -18,7 +18,7 @@ public class SchemaDiagService implements AutoCloseable {
     private boolean started;
 
     /**
-     * Create a diag service backed by a schema file or raw JSON string.
+     * Create a diag service backed by a YAML or JSON schema file, or raw JSON text.
      */
     public SchemaDiagService(HardwareMap hardwareMap, String schemaPathOrJson) {
         this(hardwareMap, schemaPathOrJson, null);
@@ -34,7 +34,7 @@ public class SchemaDiagService implements AutoCloseable {
 
     SchemaDiagService(HardwareMap hardwareMap, String schemaPathOrJson,
             ConfigRegistry configRegistry, LimelightTunnelManager camera) {
-        // Load the schema (allowed fields + port) from JSON.
+        // Load the schema (allowed fields + port) from the supplied configuration.
         this.schema = DiagSchema.fromConfig(hardwareMap, schemaPathOrJson);
         // Build a fixed list of fields so every data line matches the same order.
         this.catalog = new FieldCatalog();

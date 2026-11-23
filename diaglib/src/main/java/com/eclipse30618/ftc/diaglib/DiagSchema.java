@@ -10,13 +10,20 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.error.YAMLException;
 
 /**
- * Loads a diag field schema from JSON.
+ * Loads a diag field schema from YAML or JSON.
  *
  * The schema defines which fields are allowed and their order.
  * Think of it like a class roster: only names in the roster are allowed.
@@ -46,10 +53,10 @@ public class DiagSchema {
     }
 
     /**
-     * Load a schema from assets, a local file, or raw JSON text.
+     * Load a YAML or JSON schema from assets or disk, or load raw JSON text.
      */
     public static DiagSchema fromConfig(HardwareMap hardwareMap, String pathOrJson) {
-        // Load the JSON text, then parse it into fields we can use in code.
+        // Validate both file formats with the same schema rules.
         JSONObject json = loadConfig(hardwareMap, pathOrJson);
         int port = json.optInt("port", 5599);
         boolean strict = json.optBoolean("strict", false);
@@ -143,7 +150,7 @@ public class DiagSchema {
     }
 
     /**
-     * Ordered list of schema fields defined in the JSON file.
+     * Schema fields in deterministic name order.
      */
     public List<SchemaField> getFields() {
         // Full list of fields in deterministic name order.
@@ -179,12 +186,53 @@ public class DiagSchema {
             }
         }
         // Otherwise, treat it like a file path (assets or disk).
-        String jsonText = readConfigText(hardwareMap, trimmed);
+        String configText = readConfigText(hardwareMap, trimmed);
+        String pathLowerCase = trimmed.toLowerCase(Locale.ROOT);
+        if (pathLowerCase.endsWith(".yaml") || pathLowerCase.endsWith(".yml")) {
+            try {
+                LoaderOptions options = new LoaderOptions();
+                options.setAllowDuplicateKeys(false);
+                // Schema mappings are expanded into JSON objects, so disallow shared or cyclic maps.
+                options.setMaxAliasesForCollections(0);
+                Object document = new Yaml(new SafeConstructor(options)).load(configText);
+                if (!(document instanceof Map)) {
+                    throw new IllegalArgumentException("Expected a schema mapping at the top level.");
+                }
+                return yamlObject((Map<?, ?>) document);
+            } catch (YAMLException | JSONException | IllegalArgumentException e) {
+                throw new IllegalArgumentException(
+                        "Invalid schema YAML file " + trimmed + ": " + e.getMessage(), e);
+            }
+        }
         try {
-            return new JSONObject(jsonText);
+            return new JSONObject(configText);
         } catch (Exception e) {
             throw new IllegalArgumentException("Invalid schema JSON file.", e);
         }
+    }
+
+    private static JSONObject yamlObject(Map<?, ?> mapping) throws JSONException {
+        List<String> keys = new ArrayList<>(mapping.size());
+        // JSONObject iteration order varies by implementation. Keep the YAML source order.
+        JSONObject object = new JSONObject() {
+            @Override
+            public Iterator<String> keys() {
+                return keys.iterator();
+            }
+        };
+        for (Map.Entry<?, ?> entry : mapping.entrySet()) {
+            if (!(entry.getKey() instanceof String)) {
+                throw new IllegalArgumentException("Schema keys must be text: " + entry.getKey());
+            }
+            String key = (String) entry.getKey();
+            Object value = entry.getValue();
+            if (value instanceof Map) {
+                value = yamlObject((Map<?, ?>) value);
+            }
+            object.put(key, value == null ? JSONObject.NULL : value);
+            keys.add(key);
+        }
+        return object;
     }
 
     private static String readConfigText(HardwareMap hardwareMap, String path) {
@@ -197,15 +245,16 @@ public class DiagSchema {
         if (path == null || path.isEmpty()) {
             throw new IllegalArgumentException("Config path is empty.");
         }
-        try (InputStream in = hardwareMap.appContext.getAssets().open(path)) {
-            // First try assets (good for on-bot files).
-            return readAll(in);
-        } catch (IOException e) {
-            lastException = e;
+        if (hardwareMap != null) {
+            try (InputStream in = hardwareMap.appContext.getAssets().open(path)) {
+                return readAll(in);
+            } catch (IOException e) {
+                lastException = e;
+            }
         }
 
         File file = new File(path);
-        if (!file.isAbsolute()) {
+        if (!file.isAbsolute() && hardwareMap != null) {
             // If it's a relative path, search inside the app's files folder.
             file = new File(hardwareMap.appContext.getFilesDir(), path);
         }
@@ -213,7 +262,7 @@ public class DiagSchema {
             return readAll(in);
         } catch (IOException e) {
             throw new IllegalArgumentException(
-                    "Failed to load diag schema: " + path, lastException);
+                    "Failed to load diag schema: " + path, lastException == null ? e : lastException);
         }
     }
 

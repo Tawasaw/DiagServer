@@ -24,7 +24,7 @@ public class LedColorTest_diag extends LinearOpMode {
             // DIAG: init diaglib
             if (ENABLE_DIAGNOSTICS) {
                 // DIAG: configuration file for dashboard
-                diag = new SchemaDiagBus(hardwareMap, "configs/led_color_test_diag.json");
+                diag = new SchemaDiagBus(hardwareMap, "configs/led_color_test_diag.yaml");
                 // DIAG: allow user to dynamically change diag_ledcolor (0 to 1).
                 diag.config().registerDouble("diag_ledcolor", () -> diag_ledcolor, v -> diag_ledcolor = v, 0.0, 1.0);
                 diag.start(); // DIAG: start service at init stage.

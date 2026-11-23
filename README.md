@@ -17,22 +17,13 @@ Add the library dependency in `TeamCode/build.gradle`:
 
 ```gradle
 dependencies {
-    implementation "com.eclipse30618.ftc:diaglib:0.3.0"
+    implementation "com.eclipse30618.ftc:diaglib:0.4.0"
 }
 ```
 
-Add a robot-specific schema file at:
-
-```text
-TeamCode/src/main/assets/configs/diag_schema.json
-```
-
-Copyable schema examples are in `examples/`:
-
-```text
-examples/diag_schema_example.json      Minimal schema for the Java examples
-examples/diag_schema_drivetrain.json   Drivetrain-focused schema
-```
+Put your schema at `TeamCode/src/main/assets/configs/diag_schema.yaml`.
+Gradle fetches the YAML parser as a dependency of `diaglib`. Both `.yaml` and
+`.yml` work. Existing grouped JSON schemas and inline JSON still work.
 
 Use the diagnostics bus from an OpMode:
 
@@ -40,10 +31,12 @@ Use the diagnostics bus from an OpMode:
 import com.eclipse30618.ftc.diaglib.DiagBus;
 import com.eclipse30618.ftc.diaglib.SchemaDiagBus;
 
-DiagBus diagBus = new SchemaDiagBus(hardwareMap, "configs/diag_schema.json");
+DiagBus diagBus = new SchemaDiagBus(hardwareMap, "configs/diag_schema.yaml");
 diagBus.start();
+final long runId = System.currentTimeMillis() / 1000L;
 
 diagBus.begin();
+diagBus.put("run_id", runId);
 diagBus.put("robot_ts_ms", System.currentTimeMillis());
 diagBus.put("front_left_power", frontLeft.getPower(), "%.3f");
 diagBus.publish();
@@ -66,7 +59,7 @@ examples/  Copyable FTC OpMode examples
 (annotated preview), 5801 (GUI), **5802 (raw MJPEG)**, 5805 (websocket),
 and 5807 (HTTP API) to the USB camera at `172.29.0.1`. Raw-video forwarding
 is available starting with **diaglib 0.1.3**. Start and close the manager
-with the OpMode lifecycle as shown in `examples/`.
+with the OpMode lifecycle as shown in [LimelightTest_diag.java](examples/LimelightTest_diag.java).
 
 DiagDashboard's `--record-limelight` option records port 5802 on the laptop,
 while its existing preview continues using 5800. Tunnels relay bytes on
@@ -75,53 +68,48 @@ active streams consume additional USB/Wi-Fi bandwidth and Control Hub
 resources. Measure robot loop timing and result age on the physical robot.
 Starting the manager alone does not request camera frames: clients must connect.
 
-## Grouped diagnostics schema (breaking change)
+## Grouped diagnostics schema
 
-Only the grouped format is supported. Top-level `fields`, `graphs`, `subscribe`,
-and `version` are rejected. Each entry in `groups` contains a `title` and a
-`fields` object keyed by telemetry name. A group creates a graph by default;
-`"graph": false` keeps its fields in telemetry and CSV without plotting them.
-Types default to `double` and units to an empty string. Supported types are
-`double`, `long`, and `string`. Use `{"ref": true}` to show a field defined in
-another group; references may precede definitions and cannot contain metadata.
-Each field must have exactly one definition. All unique fields are subscribed
-and logged once. Graph and series order follow group and field order in the file.
-The server uses sorted internal indexes and emits values in requested subscription order.
+Each entry under `groups` defines a group and its `fields`. A group creates a
+graph by default. Set `graph: false` to keep its fields in telemetry and CSV while
+skipping the graph. The optional `title` labels the graph.
 
-See the bundled `diag_schema.json` for the format. Use the robot's schema as the
-source of truth via the dashboard's `--schema` argument. Start a fresh recording
-when migrating: CSV column order can change. Existing CSVs are read by column name.
-DiagServer 0.2.0 and the grouped-schema dashboard must be deployed together with
-the converted robot schema. The old JSON format is not supported.
+Field types default to `double` and units default to an empty string. Supported
+types are `double`, `long`, and `string`. Use `{}` for a field with defaults
+or `{ref: true}` to reuse a field defined in another group. Each field has one
+definition, which may come after its references. Graph and series order follow
+the order of groups and fields in the file. YAML mapping keys must be unique.
+YAML aliases for mappings and lists are unsupported.
 
-## Student example: RGB LED color with live tuning
-
-- [LedColorTest_diag.java](examples/LedColorTest_diag.java): minimal FTC OpMode
-  using `SchemaDiagBus` and one live `diag_ledcolor` control.
-- [led_color_test_diag.json](examples/led_color_test_diag.json): matching schema.
+## Student examples
 
 Copy the Java file to `TeamCode/src/main/java/org/firstinspires/ftc/teamcode/`
-and the JSON file to `TeamCode/src/main/assets/configs/` in your FTC project.
-Use the library dependency above. Configure the goBILDA RGB Indicator Light as a
-standard **Servo** named **rgb_indicator** on its hub servo port. Standard Servo
-uses the 600–2400 microsecond range matching the indicator's FTC position chart.
+and its matching YAML file to `TeamCode/src/main/assets/configs/`.
 
-Build/install the robot app, select **LED Color Test Diag** in **Student**, and
-press INIT, then START. INIT starts the diagnostic server; START begins setting
-the LED color and publishing the position. No gamepad is needed.
+Each example sets `run_id` once per OpMode and sends it with every telemetry
+frame. Both dashboards use changes in `run_id` to start a new CSV and associate
+camera recordings with the run. Keep it in the `metadata` group with
+`graph: false` so it is logged without being plotted.
 
-Connect the laptop to the robot Wi-Fi. From the DiagDashboard repository, run:
+| OpMode | YAML schema | What to try |
+| --- | --- | --- |
+| [LedColorTest_diag.java](examples/LedColorTest_diag.java) | [led_color_test_diag.yaml](examples/led_color_test_diag.yaml) | Use `SchemaDiagBus` to publish LED position and tune it live. |
+| [ExampleSchemaDiagService.java](examples/ExampleSchemaDiagService.java) | [diag_schema_example.yaml](examples/diag_schema_example.yaml) | Use `SchemaDiagService` to publish gamepad 1's left stick X position. |
+| [ExampleDiagTelemetryWrapper.java](examples/ExampleDiagTelemetryWrapper.java) | [diag_schema_example.yaml](examples/diag_schema_example.yaml) | Use `DiagTelemetry` to send the same values to the Driver Station and to diagnostics. |
+| [LimelightTest_diag.java](examples/LimelightTest_diag.java) | [limelight_test_diag.yaml](examples/limelight_test_diag.yaml) | Open the camera preview and graph Limelight target offsets. |
 
-```sh
-pixi run python diagdashboard.py \
-  --schema /path/to/DiagServer/examples/led_color_test_diag.json \
-  --robot-host 192.168.43.1
-```
+Build and install the robot app, select the OpMode, and press INIT, then START.
+Connect the laptop to the robot Wi-Fi, open EclipseDashboard, and connect to
+the robot IP on TCP port **5599**. EclipseDashboard loads the schema information
+from the robot. If you use the Python DiagDashboard with `--schema`, supply a
+JSON copy of the YAML schema.
 
-Replace the schema path and robot IP as needed. Open http://127.0.0.1:8050 and
-edit **diag_ledcolor** in the live config controls, then apply the value. The
-server listens on TCP **5599**. The graph displays **ledcolor**, the value
-commanded to the LED. Use the same JSON schema on robot and dashboard.
+### RGB LED live tuning
+
+Configure the goBILDA RGB Indicator Light as a standard **Servo** named
+**rgb_indicator** on its hub servo port. Select **LED Color Test Diag** in
+**Student**. After START, change **diag_ledcolor** in the dashboard tuning
+controls and watch the **ledcolor** graph. No gamepad is needed.
 
 | Position | Color |
 | --- | --- |
@@ -133,8 +121,17 @@ commanded to the LED. Use the same JSON schema on robot and dashboard.
 
 `registerDouble()` rejects values outside 0–1. `diag_ledcolor` is `volatile` because
 the diagnostics connection thread changes it while the OpMode reads it. The loop
-uses a local copy so the LED command and published value match. This is the
-commanded value, not measured light output. STOP closes diagnostics.
+uses a local copy so the LED command and published value match. The graph shows
+the commanded position. STOP closes diagnostics.
+
+### Limelight camera preview and target offsets
+
+Connect the Limelight 3A to the Control Hub over USB and name it **limelight**
+in the FTC hardware configuration. Select a targeting pipeline in the
+Limelight web UI. Select **Limelight Test Diag** in **Student** and press INIT.
+Connect EclipseDashboard and open **Camera** for the preview. Press START to
+see connection status and target detection. The horizontal and vertical
+offsets appear when the camera reports a fresh, valid target.
 
 ## Dashboard discovery
 
