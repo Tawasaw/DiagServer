@@ -17,7 +17,7 @@ Add the library dependency in `TeamCode/build.gradle`:
 
 ```gradle
 dependencies {
-    implementation "com.eclipse30618.ftc:diaglib:0.4.0"
+    implementation "com.eclipse30618.ftc:diaglib:0.5.0"
 }
 ```
 
@@ -142,3 +142,38 @@ Groups with graph set to false still contribute telemetry fields. Controls
 come from the running config registry. To advertise camera endpoints, pass
 the OpMode's LimelightTunnelManager as the third argument to SchemaDiagBus.
 Both ports use the diagnostics host. Legacy HELLO and FIELDS remain supported.
+
+## Match recording
+
+Use `MatchCsvBus` to record locally on the Control Hub. It implements `DiagBus` and uses the same field schema as live diagnostics. Initialize the bus in INIT, publish values the robot loop already measured, and close it when the OpMode ends. This LinearOpMode example records at most ten samples per second. The caller controls the rate.
+
+```java
+try (MatchCsvBus bus = new MatchCsvBus(hardwareMap, "configs/diag_schema_example.yaml")) {
+    waitForStart();
+    if (isStopRequested()) return;
+    bus.start();
+    long nextSample = System.nanoTime();
+    while (opModeIsActive()) {
+        // Run the normal controls here.
+        long now = System.nanoTime();
+        if (now >= nextSample) {
+            nextSample = now + 100_000_000L;
+            if (bus.tryBegin()) {
+                bus.put("left_stick_x", gamepad1.left_stick_x);
+                bus.publish();
+            }
+        }
+        idle();
+    }
+}
+```
+
+The producer timestamps each sample with a monotonic clock. A background thread formats numbers, escapes text and writes buffered CSV. The pool has 64 reusable rows. Call `tryBegin()` to skip collecting fields when all rows are busy. Use `put(name, doubleValue)` for unrounded numeric values. The formatted overload is still available. Check `queueDepth()`, `peakQueueDepth()`, `droppedSamples()` and `error()` for recording health. The writer flushes about every half second. Sampling, reading hardware and building rows still take loop time. This bus opens no listener and requires no laptop during play.
+
+STOP requests a drain. The writer changes the file extension from `.part` to `.csv` after closing the file and logs the path and drop count under `MatchCsv`. To download completed runs over USB after play:
+
+```sh
+adb pull /sdcard/FIRST/match-logs ./match-logs
+```
+
+In Eclipse Dashboard choose **Open match CSV…**, select a finalized CSV, then press **Play** or drag **Position**.
