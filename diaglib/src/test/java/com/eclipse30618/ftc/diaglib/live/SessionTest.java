@@ -415,7 +415,7 @@ public final class SessionTest {
         assertTrue(out.get(1), out.get(1).matches("EVENT \\d+ Fault"));
     }
 
-    @Test public void phaseChangesArePushedAsRun() {
+    @Test public void phaseChangesArePushedAsRun() throws Exception {
         long t = openFull();
         a.reply("HOWDY");
         a.drain();
