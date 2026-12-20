@@ -63,6 +63,9 @@ examples/  Copyable FTC OpMode examples
 and 5807 (HTTP API) to the USB camera at `172.29.0.1`. Raw-video forwarding
 is available starting with **diaglib 0.1.3**. Start and close the manager
 with the OpMode lifecycle as shown in [LimelightTest_diag.java](examples/LimelightTest_diag.java).
+Port 5800 is shared with AdvantageScope's RLOG server (see
+[AdvantageScope live](#advantagescope-live-rlog)); the Limelight web UI's
+picture (5801) and dashboard previews on 5800 work as before.
 
 Recording the raw stream (port 5802) over Wi-Fi now lives in the
 30618-BIOBUZZ-QUAL2 repo: `tools/record_limelight.py` (see
@@ -208,10 +211,11 @@ The protocol-2 classes (`DiagServer`, `SchemaDiagBus`, `MatchCsvBus`) still work
 
 The same switch starts a second server for [AdvantageScope](https://docs.advantagescope.org): its live source **RLOG Server**, the stream AdvantageKit robots send. AdvantageScope then shows the running OpMode's `MatchLog` live, with the same keys, types and clock as the downloaded file: graphs, poses on the field, `/Events` in the Console tab, `/Metadata/*`, and the enabled time shaded.
 
-1. Run **Enable DiagServer** once (it stays on, see above). Its telemetry shows `AdvantageScope (RLOG): on: TCP 5810, 0 clients`.
-2. Set AdvantageScope's RLOG port to **5810** (once per laptop). AdvantageScope's Preferences window has no field for it (its default is 5800, AdvantageKit's). Quit AdvantageScope and add `"rlogPort": 5810` (a number, not a string) to its `prefs.json`: macOS `~/Library/Application Support/AdvantageScope/prefs.json`, Windows `%APPDATA%\AdvantageScope\prefs.json`, Linux `~/.config/AdvantageScope/prefs.json`. The copy installed with WPILib may use an `AdvantageScope (WPILib)` folder instead.
-3. In AdvantageScope's Preferences, set **Robot Address** to `192.168.43.1` (a Control Hub on its own Wi-Fi).
-4. **File → Connect to Robot → RLOG Server**. AdvantageScope remembers the choice: after that **Connect to Robot → Default** (Ctrl/Cmd+K) is enough.
+1. Run **Enable DiagServer** once (it stays on, see above). Its telemetry shows `AdvantageScope (RLOG): on: TCP 5800 (shared with Limelight), 0 clients`.
+2. In AdvantageScope's Preferences, set **Robot Address** to `192.168.43.1` (a Control Hub on its own Wi-Fi). Nothing else to change: the RLOG port is AdvantageScope's default, 5800.
+3. **File → Connect to Robot → RLOG Server**. AdvantageScope remembers the choice: after that **Connect to Robot → Default** (Ctrl/Cmd+K) is enough.
+
+**Port 5800 is shared with the Limelight tunnel.** The robot reads the first bytes of each connection to 5800: a complete HTTP method and a space (`GET `, `HEAD `, `POST `, `PUT `, `DELETE `, `OPTIONS `, `PATCH `, `CONNECT `, `TRACE `) goes to the Limelight's 5800 (its picture), anything else goes to RLOG, as does a connection that says nothing for 0.7 s (AdvantageScope sends its first heartbeat within half a second; a browser sends its request at once). The Limelight web UI's picture and EclipseDashboard's preview keep working while AdvantageScope is connected. Without a Diagnostics OpMode running the tunnel, a browser on 5800 gets the text "Limelight tunnel not active: start a Diagnostics OpMode"; with DiagServer disabled, AdvantageScope's connection is closed (it keeps retrying).
 
 What to expect:
 
@@ -220,8 +224,8 @@ What to expect:
 - **No cost in the loop**, as for protocol 3: the server's thread reads each channel's latest value 50 times a second and sends only what changed. Events are sent at their own time. A value set and reset between two samples is only in the file.
 - **What is sent**: every channel (poses as `struct:Pose2d` with their `/.schema/struct:*` schemas, as AdvantageKit sends them), tunables' values, `/Events`, `/Metadata/*`, `/DriverStation/Enabled`, `/DriverStation/Autonomous`, `/DriverStation/AllianceStation` and `/SystemStats/EpochTimeMicros` (once a second). Texts over 32767 bytes are cut (RLOG's limit). RLOG only sends: change tunables with a protocol-3 dashboard.
 - **Several laptops**: up to 8 at once. A slow one loses frames, then gets the whole current state again; the robot never waits. A client that sends nothing for 3 s is disconnected (AdvantageScope sends a heartbeat every half second, and reconnects when its link drops).
-- **Port**: TCP 5810 by default because Limelight uses 5800–5809 (diaglib's `LimelightTunnelManager` forwards 5800, 5801, 5802, 5805 and 5807), which also rules out AdvantageKit's 5800. To use another port, add `rlog.port=<port>` to `/sdcard/FIRST/diaglib/settings.properties` and restart the robot app, then set the same `rlogPort` in AdvantageScope. If the port is busy the server says so in its status and retries every 2 s; the protocol-3 server is not affected.
-- **From code**: `RlogServer.get().status()` (for example `on: TCP 5810, 1 client`).
+- **Another port (advanced)**: `rlog.port=<port>` in `/sdcard/FIRST/diaglib/settings.properties` (then restart the robot app) puts RLOG on a port of its own, not shared; AdvantageScope then needs the same `rlogPort` in its `prefs.json` (its Preferences window has no field for it). This is also the way out if a future AdvantageScope ever sends something that looks like an HTTP method first. If the port is busy the server says so in its status and retries every 2 s; the protocol-3 server is not affected.
+- **From code**: `RlogServer.get().status()` (for example `on: TCP 5800 (shared with Limelight), 1 client`).
 
 ## Match recording
 

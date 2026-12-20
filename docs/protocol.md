@@ -387,8 +387,14 @@ From a terminal: `nc 192.168.43.1 5599`, then type `HOWDY`.
 ## AdvantageScope (RLOG)
 
 `com.eclipse30618.ftc.diaglib.live.RlogServer` sends the same attached log to AdvantageScope's live source
-"RLOG Server" on **TCP 5810** (`rlog.port` in `settings.properties`; AdvantageScope's `rlogPort` must
-match). It is not protocol 3: it is AdvantageKit's RLOG, revision 2, unchanged, so this document does not
+"RLOG Server" on **TCP 5800**, AdvantageScope's default, so it connects with its default settings (Robot
+Address `192.168.43.1`, RLOG Server). 5800 is shared with the Limelight tunnel (`SharedPort`): a connection
+whose first bytes are an HTTP method and a space (`GET `, `HEAD `, `POST `, `PUT `, `DELETE `, `OPTIONS `,
+`PATCH `, `CONNECT `, `TRACE `) is relayed to the Limelight's 5800 (or answered `503` while no tunnel runs);
+anything else, or 700 ms of silence, is RLOG's, which reads the sorted bytes as heartbeats. The Limelight web
+UI's picture and dashboard previews (`DESCRIBE`'s `preview_port` 5800) keep working. Advanced: `rlog.port` in
+`settings.properties` moves RLOG to a port of its own (AdvantageScope's `rlogPort` must then match). It is not
+protocol 3: it is AdvantageKit's RLOG, revision 2, unchanged, so this document does not
 describe its bytes. The references are AdvantageKit's `RLOG-SPEC.md` and `RLOGServer`/`RLOGEncoder`, and
 AdvantageScope's `RLOGServerSource.ts`/`RLOGDecoder.ts`; `RlogEncoder` and the README's "AdvantageScope live
 (RLOG)" section give the details. In short:
