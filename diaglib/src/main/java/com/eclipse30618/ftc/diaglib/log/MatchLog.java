@@ -71,7 +71,7 @@ public final class MatchLog implements Closeable {
     private final int eventsId;
     private final Text phase;
     private final int enabledId;
-    private boolean enabled;                                              // under this
+    private volatile boolean enabled;                                     // written under this
     private volatile boolean tuningAllowed;
     private volatile boolean closed;
     private volatile Listener listener;
@@ -398,6 +398,21 @@ public final class MatchLog implements Closeable {
         ring.putBoolean(enabledId, on, System.nanoTime());
     }
 
+    /** {@code /DriverStation/Enabled} now: false in INIT, true from RUN, false from STOP. */
+    public boolean isEnabled() {
+        return enabled;
+    }
+
+    /** {@code /DriverStation/Autonomous}: true for an Autonomous, false for a TeleOp, null when unknown (not logged). */
+    public Boolean autonomous() {
+        return autonomous(info.get(MODE));
+    }
+
+    /** {@code /DriverStation/AllianceStation}: Red 1–3 are 1–3, Blue 1–3 are 4–6; 0 when unknown (not logged). */
+    public int allianceStation() {
+        return allianceStation(info.get("alliance"));
+    }
+
     /** {@code /Robot/Phase} now: INIT, RUN, STOP or a phase set with {@link #phase(String)}. */
     public String phaseName() {
         String p = phase.get();
@@ -655,6 +670,9 @@ public final class MatchLog implements Closeable {
         /** The latest value as text ("" before the first set). */
         public abstract String latestText();
 
+        /** Whether there is a latest value (false before the first set). */
+        public abstract boolean hasValue();
+
         /** When this set should be written: its timestamp, or -1 to skip. Called from the setting thread. */
         final long dueAt(boolean changed) {
             if (log.closed) return -1;
@@ -691,6 +709,7 @@ public final class MatchLog implements Closeable {
         }
 
         public double get() { return latest; }
+        @Override public boolean hasValue() { return hasValue; }
         @Override public String latestText() { return hasValue ? String.valueOf(latest) : ""; }
     }
 
@@ -711,6 +730,7 @@ public final class MatchLog implements Closeable {
         }
 
         public boolean get() { return latest == 1; }
+        @Override public boolean hasValue() { return latest >= 0; }
         @Override public String latestText() { return latest < 0 ? "" : latest == 1 ? "true" : "false"; }
     }
 
@@ -733,6 +753,7 @@ public final class MatchLog implements Closeable {
         }
 
         public long get() { return latest; }
+        @Override public boolean hasValue() { return hasValue; }
         @Override public String latestText() { return hasValue ? String.valueOf(latest) : ""; }
     }
 
@@ -755,6 +776,7 @@ public final class MatchLog implements Closeable {
         }
 
         public String get() { return latest; }
+        @Override public boolean hasValue() { return latest != null; }
         @Override public String latestText() { return latest == null ? "" : latest; }
     }
 
@@ -790,6 +812,7 @@ public final class MatchLog implements Closeable {
         public double x() { return x; }
         public double y() { return y; }
         public double heading() { return heading; }
+        @Override public boolean hasValue() { return !Double.isNaN(x); }
         @Override public String latestText() { return Double.isNaN(x) ? "" : x + "," + y + "," + heading; }
     }
 
@@ -848,6 +871,7 @@ public final class MatchLog implements Closeable {
 
         private long lastBits;
 
+        @Override public boolean hasValue() { return true; }
         @Override public String latestText() { return String.valueOf(get()); }
     }
 }
