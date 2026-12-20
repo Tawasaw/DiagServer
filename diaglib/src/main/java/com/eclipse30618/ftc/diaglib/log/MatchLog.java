@@ -77,6 +77,26 @@ public final class MatchLog implements Closeable {
         return log;
     }
 
+    /**
+     * Opens a log for whichever OpMode the SDK is running now, with the same hooks as
+     * {@link #open(OpMode, RunInfo)}. Use it where {@code this} isn't the SDK's OpMode, e.g. NextFTC,
+     * which runs your OpMode inside its own. Without a running OpMode it opens a log with no hooks;
+     * then call {@link #close()} yourself.
+     */
+    public static MatchLog open(RunInfo info) {
+        OpModeManagerImpl manager = manager();
+        OpMode active = null;
+        try {
+            active = manager == null ? null : manager.getActiveOpMode();
+        } catch (Throwable ignored) {
+            // no SDK
+        }
+        if (active == null) return open(defaultFolder(), "OpMode", info);
+        MatchLog log = open(defaultFolder(), opModeName(active, manager), info);
+        log.attach(active, manager);
+        return log;
+    }
+
     /** Opens a log in {@code folder}; no OpMode hooks (for tests and non-OpMode code). Call {@link #close()}. */
     public static MatchLog open(File folder, String opModeName, RunInfo info) {
         long t0 = System.nanoTime();
@@ -95,10 +115,11 @@ public final class MatchLog implements Closeable {
         return new MatchLog(new LogRing(file, header.toJson(), t0), opModeName, header);
     }
 
-    /** {@code FIRST/diaglib/logs} on the robot; a temporary folder elsewhere. */
+    /** {@code /sdcard/FIRST/diaglib/logs} on the robot; a temporary folder elsewhere. */
     public static File defaultFolder() {
         try {
-            return new File(AppUtil.ROOT_FOLDER, "diaglib/logs");
+            // FIRST_FOLDER is /sdcard/FIRST; ROOT_FOLDER is /sdcard itself.
+            return new File(AppUtil.FIRST_FOLDER, "diaglib/logs");
         } catch (Throwable e) {
             return new File(System.getProperty("java.io.tmpdir"), "diaglib/logs");
         }

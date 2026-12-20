@@ -150,6 +150,7 @@ Both ports use the diagnostics host. Legacy HELLO and FIELDS remain supported.
 
 ```java
 MatchLog log = MatchLog.open(this, RunInfo.of("RED", BuildInfo.ID));   // in INIT; closes itself after STOP
+// NextFTC runs your OpMode inside its own: use MatchLog.open(RunInfo.of(...)), which finds the running one.
 MatchLog.Number target = log.number("/Turret/TargetDeg", "deg");       // written every loop
 MatchLog.Flag ready    = log.flag("/Shot/Ready");                      // written when it changes
 MatchLog.Text mode     = log.text("/Shot/Mode");
