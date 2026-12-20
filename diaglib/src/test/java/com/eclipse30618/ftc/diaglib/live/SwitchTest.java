@@ -2,6 +2,7 @@ package com.eclipse30618.ftc.diaglib.live;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import com.eclipse30618.ftc.diaglib.log.MatchLog;
@@ -30,13 +31,15 @@ public final class SwitchTest {
     private LiveSettings settings;
     private LiveServers app;
     private LiveServer server;
+    private RlogServer rlog;
 
     @Before public void setUp() {
         settings = new LiveSettings(new File(tmp.getRoot(), "FIRST/diaglib/settings.properties"));
         LiveServer.useSettings(settings);
-        app = new LiveServers(0, tmp.getRoot(), 100);     // never binds 5599; in a sandbox it just keeps retrying
+        app = new LiveServers(0, 0, tmp.getRoot(), 100);  // never binds 5599/5810; in a sandbox it just keeps retrying
         LiveServers.useInstance(app);
         server = app.live();
+        rlog = app.rlog();
     }
 
     @After public void tearDown() {
@@ -54,6 +57,7 @@ public final class SwitchTest {
 
         LiveServer.setEnabled(true);
         assertTrue(server.isRunning());
+        assertTrue(rlog.isRunning());                                      // one switch for both
         assertTrue(LiveServer.enabled());
         String saved = new String(Files.readAllBytes(settings.file().toPath()), StandardCharsets.UTF_8);
         assertTrue(saved, saved.contains("live.enabled=true"));
@@ -61,7 +65,43 @@ public final class SwitchTest {
 
         LiveServer.setEnabled(false);
         assertFalse(server.isRunning());
+        assertFalse(rlog.isRunning());
+        assertEquals("off", rlog.status());
         assertFalse(new LiveSettings(settings.file()).enabled());
+    }
+
+    @Test public void theRlogPortComesFromTheSettingsFileElseTheDefault() throws Exception {
+        assertEquals(RlogServer.DEFAULT_PORT, settings.rlogPort());
+        assertEquals(5810, RlogServer.DEFAULT_PORT);
+        settings.file().getParentFile().mkdirs();
+        for (String bad : new String[] {"", "abc", "0", "65536", "-1", "5810.5", "123456"}) {
+            Files.write(settings.file().toPath(), ("rlog.port=" + bad + "\n").getBytes(StandardCharsets.UTF_8));
+            assertEquals(bad, RlogServer.DEFAULT_PORT, settings.rlogPort());
+        }
+        Files.write(settings.file().toPath(), "rlog.port = 5820 \nlive.enabled=false\n".getBytes(StandardCharsets.UTF_8));
+        assertEquals(5820, settings.rlogPort());
+        assertTrue(settings.setEnabled(true));                             // switching keeps the port
+        assertEquals(5820, new LiveSettings(settings.file()).rlogPort());
+        assertTrue(new LiveSettings(settings.file()).enabled());
+    }
+
+    @Test public void bothServersShareOneHubAndItStopsWithTheLast() {
+        MatchLog log = MatchLog.open(tmp.getRoot(), "T", RunInfo.of("RED", "b"));
+        try {
+            assertSame(server.hub(), app.hub());
+            rlog.start();                                                  // the RLOG server alone runs the hub
+            assertEquals(log, app.hub().attachedLog());
+            assertTrue(log.tuningAllowed());
+            server.start();
+            server.stop();                                                 // the other still uses it
+            assertEquals(log, app.hub().attachedLog());
+            assertTrue(log.tuningAllowed());
+            rlog.stop();
+            assertEquals(null, app.hub().attachedLog());
+            assertFalse(log.tuningAllowed());
+        } finally {
+            log.close();
+        }
     }
 
     @Test public void aMissingOrBrokenSettingsFileMeansOff() throws Exception {
@@ -156,6 +196,7 @@ public final class SwitchTest {
         manager.opModes.get(0).loop();                                     // no telemetry here: still fine
         manager.opModes.get(1).init();                                     // INIT on "Disable DiagServer"
         assertFalse(server.isRunning());
+        assertFalse(rlog.isRunning());
         assertFalse(settings.enabled());
     }
 
@@ -163,5 +204,6 @@ public final class SwitchTest {
         assertTrue(settings.setEnabled(true));
         DiagServerOpModes.register(new Manager());
         assertTrue(server.isRunning());
+        assertTrue(rlog.isRunning());
     }
 }

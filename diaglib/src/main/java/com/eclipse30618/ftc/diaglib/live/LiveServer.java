@@ -20,7 +20,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * {@link MatchLog} attaches to it from open to close. While it runs, attached logs accept tunable changes;
  * while it is off there is no listener and tunables are read-only. The match log is written either way.
  *
- * <p>The app's server is in {@link LiveServers}, which owns the {@link LiveHub} it is fed from.
+ * <p>The app's server shares its {@link LiveHub} with the {@link RlogServer} (AdvantageScope): both are in
+ * {@link LiveServers} and are switched on and off together by {@link #setEnabled}.
  *
  * <p>Nothing here throws into robot code. If the port is in use (a protocol-2 {@code DiagServer} holds it)
  * the server logs it, says so in {@link #status()} and tries again every 2 s.
@@ -69,12 +70,18 @@ public final class LiveServer {
         return LiveServers.get().live();
     }
 
-    /** Whether the live servers are switched on (saved in {@code FIRST/diaglib/settings.properties}; default off). */
+    /**
+     * Whether the live servers (this one and the {@link RlogServer}) are switched on (saved in
+     * {@code FIRST/diaglib/settings.properties}; default off).
+     */
     public static boolean enabled() {
         return settings().enabled();
     }
 
-    /** Switches the live servers on or off, saves the choice for the next app start, and starts or stops them. */
+    /**
+     * Switches the live servers (this one and the {@link RlogServer}) on or off, saves the choice for the next
+     * app start, and starts or stops them.
+     */
     public static void setEnabled(boolean on) {
         try {
             if (!settings().setEnabled(on)) log("could not save the setting in " + settings().file());

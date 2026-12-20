@@ -4,9 +4,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * One {@link LiveHub} and the low-priority thread that ticks it, shared by every server fed from it. The
- * app has one ({@link LiveServers}): every server in it {@link #join}s it, so there is one
- * {@link com.eclipse30618.ftc.diaglib.log.MatchLog} watcher, one listener per log and one thread reading the
- * latest values, however many servers and clients there are.
+ * app has one ({@link LiveServers}): the protocol-3 {@link LiveServer} and the {@link RlogServer} both
+ * {@link #join} it, so there is one {@link com.eclipse30618.ftc.diaglib.log.MatchLog} watcher, one listener per
+ * log and one thread reading the latest values, however many servers and clients there are.
  *
  * <p>The hub runs (follows {@code MatchLog}, with tuning allowed) while at least one server has joined, and
  * stops (the attached log becomes read-only) when the last one leaves. It ticks every 5 ms while any server

@@ -10,11 +10,13 @@ import java.util.Properties;
 import org.firstinspires.ftc.robotcore.internal.system.AppUtil;
 
 /**
- * diaglib's settings file, {@code /sdcard/FIRST/diaglib/settings.properties}: for now only whether the live
- * server is on ({@code live.enabled}, default off). Never throws: an unreadable file means "off".
+ * diaglib's settings file, {@code /sdcard/FIRST/diaglib/settings.properties}: whether the live servers are on
+ * ({@code live.enabled}, default off) and the AdvantageScope RLOG port ({@code rlog.port}, default
+ * {@link RlogServer#DEFAULT_PORT}). Never throws: an unreadable file means "off" and the default port.
  */
 final class LiveSettings {
     static final String ENABLED = "live.enabled";
+    static final String RLOG_PORT = "rlog.port";
 
     private final File file;
 
@@ -37,6 +39,17 @@ final class LiveSettings {
 
     boolean enabled() {
         return "true".equalsIgnoreCase(load().getProperty(ENABLED, "false").trim());
+    }
+
+    /**
+     * The TCP port of the {@link RlogServer}: {@code rlog.port} if it is a whole number from 1 to 65535, else
+     * {@link RlogServer#DEFAULT_PORT}. Edit the file by hand to change it (read at app start).
+     */
+    int rlogPort() {
+        String v = load().getProperty(RLOG_PORT, "").trim();
+        if (!v.matches("\\d{1,5}")) return RlogServer.DEFAULT_PORT;
+        int port = Integer.parseInt(v);
+        return port >= 1 && port <= 65535 ? port : RlogServer.DEFAULT_PORT;
     }
 
     /** Saves the choice; false if it couldn't be written (it then applies until the app restarts). */
