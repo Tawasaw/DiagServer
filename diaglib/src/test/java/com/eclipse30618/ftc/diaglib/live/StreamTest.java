@@ -116,7 +116,9 @@ public final class StreamTest {
         final double[] p = {0.01};
         log.tunable("/Shooter/P", "", 0, 1, () -> p[0], v -> p[0] = v);
         angle.set(41.5);
-        Thread.sleep(LiveHub.SETTLE_NS / 1_000_000 + 50);
+        long until = System.currentTimeMillis() + 3000;                      // until the hub describes it
+        while (server.hub().description().log != log && System.currentTimeMillis() < until) Thread.sleep(5);
+        assertTrue(server.hub().description().log == log);
         try (Pipe c = new Pipe()) {
             assertTrue(c.accepted);
             c.say("HOWDY");

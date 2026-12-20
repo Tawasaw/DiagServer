@@ -29,7 +29,7 @@ public final class LiveServer {
     static final int MAX_CLIENTS = 8;
     static final int QUEUE_LINES = 1024;
     static final int MAX_LINE_BYTES = 4096;
-    static final long TICK_MS = 5, RETRY_MS = 2000;
+    static final long TICK_MS = 5, IDLE_TICK_MS = 50, RETRY_MS = 2000;
     private static final Charset UTF8 = Charset.forName("UTF-8");
     private static final String TAG = "DiagServer";
 
@@ -244,7 +244,7 @@ public final class LiveServer {
                 log("live server tick failed: " + e);
             }
             for (Connection c : connections) if (c.queue.overflowed()) c.close();
-            if (!sleep(TICK_MS)) break;
+            if (!sleep(connections.isEmpty() ? IDLE_TICK_MS : TICK_MS)) break;     // no clients: wake rarely
         }
     }
 

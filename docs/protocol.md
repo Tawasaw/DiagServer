@@ -86,8 +86,8 @@ SUB NONE
 
 - `rate=N` is DATA lines per second, a whole number ≥ 1 (at most 9 digits). It is optional (default
   **20**) and must be the last word. Rates above `max_rate_hz` (from `DESCRIBE`, 100 by default) are
-  lowered to it. The first `DATA` comes on the server's next tick (within about 5 ms), then one every
-  `1/N` s.
+  lowered to it. The first `DATA` comes on the server's next tick (every 5 ms while a client is connected,
+  50 ms while none is), then one every `1/N` s.
 - `ALL` and `NONE` are case-insensitive; `*` means `ALL`.
 - Names are separated by commas; spaces around a name are ignored. A name that isn't in the current log
   (yet) is allowed: its column is empty. A name can't contain a comma (use `SUB ALL` for such channels).

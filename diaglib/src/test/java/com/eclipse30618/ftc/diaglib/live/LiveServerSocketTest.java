@@ -103,7 +103,9 @@ public final class LiveServerSocketTest {
         final double[] p = {0.01};
         log.tunable("/Shooter/P", "", 0, 1, () -> p[0], v -> p[0] = v);
         angle.set(41.5);
-        Thread.sleep(LiveHub.SETTLE_NS / 1_000_000 + 50);
+        long until = System.currentTimeMillis() + 3000;                      // until the hub describes it
+        while (server.hub().description().log != log && System.currentTimeMillis() < until) Thread.sleep(5);
+        assertTrue(server.hub().description().log == log);
         try (Client c = new Client()) {
             c.say("HOWDY");
             JSONObject d = new JSONObject(c.next("DESCRIBE ").substring(9));
