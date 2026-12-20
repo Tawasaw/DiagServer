@@ -204,4 +204,19 @@ public final class MatchLogTest {
         assertEquals("x\\y", o.getString("build"));
         assertEquals("a\nb", o.getString("note"));
     }
+
+    @Test public void aTunableWhoseGetterThrowsDoesNotStopTheLogClosing() throws Exception {
+        MatchLog log = open();
+        final boolean[] broken = {false};
+        log.tunable("/Shooter/P", "", 0, 1, () -> {
+            if (broken[0]) throw new IllegalStateException("motor gone");
+            return 0.2;
+        }, v -> {});
+        broken[0] = true;
+        log.close();                                    // must not throw into robot code
+        assertFalse(log.isOpen());
+        List<WpiLogTestReader.Record> events = read(log).named(MatchLog.EVENTS);
+        String stop = events.get(events.size() - 1).asString();
+        assertTrue(stop, stop.startsWith("STOP: ") && stop.contains("/Shooter/P = unreadable"));
+    }
 }

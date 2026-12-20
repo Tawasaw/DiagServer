@@ -539,7 +539,15 @@ public final class MatchLog implements Closeable {
             StringBuilder summary = new StringBuilder()
                     .append(values).append(" values, ").append(dropped).append(" dropped, queue peak ").append(peak)
                     .append(", ").append(Math.round(costNs)).append(" ns per value");
-            for (Tunable t : tunables()) summary.append("; ").append(t.name).append(" = ").append(t.get());
+            for (Tunable t : tunables()) {
+                String value;
+                try {
+                    value = String.valueOf(t.get());
+                } catch (RuntimeException e) {    // a robot getter must never stop the log from closing
+                    value = "unreadable (" + e + ")";
+                }
+                summary.append("; ").append(t.name).append(" = ").append(value);
+            }
             event("STOP", summary.toString());
             closed = true;
         }
