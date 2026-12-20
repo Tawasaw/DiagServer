@@ -1,0 +1,591 @@
+package com.eclipse30618.ftc.diaglib.log;
+
+import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
+import com.qualcomm.robotcore.eventloop.opmode.OpMode;
+import com.qualcomm.robotcore.eventloop.opmode.OpModeManagerImpl;
+import com.qualcomm.robotcore.eventloop.opmode.OpModeManagerNotifier;
+import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
+import java.io.Closeable;
+import java.io.File;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.DoubleConsumer;
+import java.util.function.DoubleSupplier;
+import org.firstinspires.ftc.robotcore.internal.system.AppUtil;
+
+/**
+ * One WPILOG file per run (INIT to STOP), written on a background thread. Open it at INIT, declare each
+ * channel once, then call {@code set()} every loop:
+ *
+ * <pre>{@code
+ * MatchLog log = MatchLog.open(this, RunInfo.of("RED", BuildInfo.ID));   // closes itself at STOP
+ * MatchLog.Number target = log.number("/Turret/TargetDeg", "deg");
+ * MatchLog.Flag ready    = log.flag("/Shot/Ready");
+ * MatchLog.Pose pose     = log.pose("/Odometry/Robot");
+ * MatchLog.Tunable p     = log.tunable("/Shooter/P", "", 0, 1, () -> shooterP, v -> shooterP = v);
+ *
+ * target.set(deg);
+ * ready.set(aimed);
+ * pose.setInches(x, y, headingRad);
+ * log.event("Support", "pose reset in the audience-wall corner");
+ * }</pre>
+ *
+ * <p><b>Declaring a channel is what logs it</b>: its name, type and unit go into the file, and the code holds a
+ * handle, so a misspelt name is a compile error. Each {@code set()} costs about 1–2 µs on a Control Hub and
+ * never waits; if the writer falls behind, values are dropped and counted ({@code /Logger/Dropped}).
+ *
+ * <p>Files go to {@code FIRST/diaglib/logs/yyyy_MM_dd__HH_mm_ss__<OpMode>.wpilog}. The file header holds the
+ * run information as JSON; at STOP the log adds {@code /Logger/*} totals and a STOP event. Open the file in
+ * AdvantageScope. Nothing here throws into robot code except declaring one name twice with different types.
+ */
+public final class MatchLog implements Closeable {
+    public static final String VERSION = "1.0.0-dev";
+    public static final String POSE_TYPE = "struct:Pose2d";
+    public static final double METERS_PER_INCH = 0.0254;
+    public static final String PHASE = "/Robot/Phase", EVENTS = "/Events";
+
+    private final LogRing ring;
+    private final String opModeName;
+    private final Map<String, Channel> byName = new LinkedHashMap<>();   // under itself
+    private volatile List<Channel> channels = Collections.emptyList();   // copy-on-write for the live server
+    private final List<Tunable> tunables = new ArrayList<>();             // under byName
+    private final int eventsId;
+    private final Text phase;
+    private volatile boolean tuningAllowed;
+    private volatile boolean closed;
+    private boolean poseSchemaWritten;                                    // under byName
+    private long events;                                                  // under byName
+    @SuppressWarnings("unused") // held strongly: the SDK keeps listeners in a WeakReferenceSet
+    private OpModeManagerNotifier.Notifications hooks;
+
+    // ---- Opening ---------------------------------------------------------------------------------------
+
+    /**
+     * Opens a log for this OpMode in {@link #defaultFolder()}. The phase becomes RUN at START, and the log
+     * closes itself after STOP (call {@link #close()} yourself if you want it closed sooner).
+     */
+    public static MatchLog open(OpMode opMode, RunInfo info) {
+        OpModeManagerImpl manager = manager();
+        MatchLog log = open(defaultFolder(), opModeName(opMode, manager), info);
+        log.attach(opMode, manager);
+        return log;
+    }
+
+    /** Opens a log in {@code folder}; no OpMode hooks (for tests and non-OpMode code). Call {@link #close()}. */
+    public static MatchLog open(File folder, String opModeName, RunInfo info) {
+        long t0 = System.nanoTime();
+        Date now = new Date();
+        if (!folder.isDirectory()) folder.mkdirs();
+        String stamp = new SimpleDateFormat("yyyy_MM_dd__HH_mm_ss", Locale.US).format(now);
+        String base = stamp + "__" + safeFileName(opModeName);
+        File file = new File(folder, base + ".wpilog");
+        for (int n = 2; file.exists(); n++) file = new File(folder, base + "_" + n + ".wpilog");
+
+        RunInfo header = RunInfo.empty()
+                .with("diaglib", VERSION)
+                .with("opMode", opModeName)
+                .with("started", new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).format(now));
+        if (info != null) for (Map.Entry<String, String> e : info.values().entrySet()) header.with(e.getKey(), e.getValue());
+        return new MatchLog(new LogRing(file, header.toJson(), t0), opModeName, header);
+    }
+
+    /** {@code FIRST/diaglib/logs} on the robot; a temporary folder elsewhere. */
+    public static File defaultFolder() {
+        try {
+            return new File(AppUtil.ROOT_FOLDER, "diaglib/logs");
+        } catch (Throwable e) {
+            return new File(System.getProperty("java.io.tmpdir"), "diaglib/logs");
+        }
+    }
+
+    private MatchLog(LogRing ring, String opModeName, RunInfo header) {
+        this.ring = ring;
+        this.opModeName = opModeName;
+        long now = System.nanoTime();
+        for (Map.Entry<String, String> e : header.values().entrySet()) {
+            int id = ring.start("/Metadata/" + e.getKey(), WpiLogWriter.STRING, "");
+            ring.putString(id, e.getValue(), now);
+        }
+        eventsId = ring.start(EVENTS, WpiLogWriter.STRING, meta("", Policy.ON_CHANGE));
+        phase = text(PHASE);
+        phase.set("INIT");
+    }
+
+    // ---- Declaring channels ----------------------------------------------------------------------------
+
+    /** A number written every loop. */
+    public Number number(String name, String unit) {
+        return number(name, unit, Policy.EVERY_LOOP);
+    }
+
+    public Number number(String name, String unit, Policy policy) {
+        synchronized (byName) {
+            Channel c = existing(name, Number.class, unit);
+            return c != null ? (Number) c : add(new Number(this, name, unit, policy));
+        }
+    }
+
+    /** A true/false value written when it changes. */
+    public Flag flag(String name) {
+        return flag(name, Policy.ON_CHANGE);
+    }
+
+    public Flag flag(String name, Policy policy) {
+        synchronized (byName) {
+            Channel c = existing(name, Flag.class, "");
+            return c != null ? (Flag) c : add(new Flag(this, name, policy));
+        }
+    }
+
+    /** A whole number (a count, a step, a status code) written when it changes. */
+    public Int integer(String name, String unit) {
+        return integer(name, unit, Policy.ON_CHANGE);
+    }
+
+    public Int integer(String name, String unit, Policy policy) {
+        synchronized (byName) {
+            Channel c = existing(name, Int.class, unit);
+            return c != null ? (Int) c : add(new Int(this, name, unit, policy));
+        }
+    }
+
+    /** Text (a mode, a state name) written when it changes. */
+    public Text text(String name) {
+        return text(name, Policy.ON_CHANGE);
+    }
+
+    public Text text(String name, Policy policy) {
+        synchronized (byName) {
+            Channel c = existing(name, Text.class, "");
+            return c != null ? (Text) c : add(new Text(this, name, policy));
+        }
+    }
+
+    /** A field position as a WPILib {@code Pose2d} (meters, radians), written every loop. */
+    public Pose pose(String name) {
+        return pose(name, Policy.EVERY_LOOP);
+    }
+
+    public Pose pose(String name, Policy policy) {
+        synchronized (byName) {
+            Channel c = existing(name, Pose.class, "m");
+            if (c != null) return (Pose) c;
+            if (!poseSchemaWritten) {
+                ring.schema("Translation2d", "double x;double y");
+                ring.schema("Rotation2d", "double value");
+                ring.schema("Pose2d", "Translation2d translation;Rotation2d rotation");
+                poseSchemaWritten = true;
+            }
+            return add(new Pose(this, name, policy));
+        }
+    }
+
+    /**
+     * A number the live dashboard may change, within {@code [min, max]}. Its starting value and every change
+     * are logged (each change also as a {@code Tune} event); the values at STOP go into the STOP event.
+     * Changes are refused unless {@link #allowTuning(boolean)} is on (the live server turns it on).
+     */
+    public Tunable tunable(String name, String unit, double min, double max, DoubleSupplier getter, DoubleConsumer setter) {
+        if (!(min <= max)) throw new IllegalArgumentException(name + ": min > max");
+        synchronized (byName) {
+            Channel c = existing(name, Tunable.class, unit);
+            if (c != null) return (Tunable) c;
+            Tunable t = add(new Tunable(this, name, unit, min, max, getter, setter));
+            tunables.add(t);
+            t.record(getter.getAsDouble());
+            return t;
+        }
+    }
+
+    private Channel existing(String name, Class<?> kind, String unit) {
+        if (name == null || name.isEmpty()) throw new IllegalArgumentException("empty channel name");
+        Channel c = byName.get(name);
+        if (c == null) return null;
+        if (c.getClass() != kind) {
+            throw new IllegalArgumentException(name + " is already a " + c.getClass().getSimpleName()
+                    + ", not a " + kind.getSimpleName());
+        }
+        return c;
+    }
+
+    private <C extends Channel> C add(C c) {
+        byName.put(c.name, c);
+        channels = Collections.unmodifiableList(new ArrayList<>(byName.values()));
+        return c;
+    }
+
+    static String meta(String unit, Policy policy) {
+        StringBuilder b = new StringBuilder("{");
+        RunInfo.quote(b, "unit").append(':');
+        RunInfo.quote(b, unit == null ? "" : unit).append(',');
+        RunInfo.quote(b, "policy").append(':');
+        RunInfo.quote(b, policy.label);
+        return b.append('}').toString();
+    }
+
+    // ---- Events, phase, tuning -------------------------------------------------------------------------
+
+    /** Something that happened: {@code "tag: message"} on {@code /Events}, also copied to the SDK's RobotLog. */
+    public void event(String tag, String message) {
+        if (closed) return;
+        String text = message == null || message.isEmpty() ? tag : tag + ": " + message;
+        synchronized (byName) {
+            events++;
+        }
+        ring.putEvent(eventsId, text, System.nanoTime());
+    }
+
+    /** Sets {@code /Robot/Phase} (INIT and RUN are set for you when opened with an OpMode; STOP at close). */
+    public void phase(String name) {
+        phase.set(name);
+    }
+
+    /** Whether {@link Tunable#apply} may change values. Off by default; the live server turns it on. */
+    public void allowTuning(boolean allowed) {
+        tuningAllowed = allowed;
+    }
+
+    public boolean tuningAllowed() {
+        return tuningAllowed;
+    }
+
+    // ---- Status ----------------------------------------------------------------------------------------
+
+    /** Every channel declared so far, in order (for the live server, docs and tests). */
+    public List<Channel> channels() {
+        return channels;
+    }
+
+    public List<Tunable> tunables() {
+        synchronized (byName) {
+            return Collections.unmodifiableList(new ArrayList<>(tunables));
+        }
+    }
+
+    public String opModeName() { return opModeName; }
+    public File file() { return ring.file(); }
+    public boolean isOpen() { return !closed; }
+    /** Values accepted into the ring (entry starts not counted). */
+    public long values() { return ring.pushed(); }
+    public long dropped() { return ring.dropped(); }
+    public long queuePeak() { return ring.peakDepth(); }
+    /** Null while healthy, else why the writer stopped (storage full, folder missing, ...). */
+    public String error() { return ring.error(); }
+
+    // ---- Closing ---------------------------------------------------------------------------------------
+
+    /**
+     * Writes the STOP summary ({@code /Logger/*} and a STOP event with the tunables' final values), then
+     * saves and closes the file. Waits up to 2 s. Safe to call twice.
+     */
+    @Override public void close() {
+        synchronized (this) {
+            if (closed) return;
+            phase.set("STOP");
+            long values = ring.pushed(), dropped = ring.dropped(), peak = ring.peakDepth();
+            double costNs = ring.pushCostNs();
+            long now = System.nanoTime();
+            ring.putInt64(ring.start("/Logger/Values", WpiLogWriter.INT64, ""), values, now);
+            ring.putInt64(ring.start("/Logger/Dropped", WpiLogWriter.INT64, ""), dropped, now);
+            ring.putInt64(ring.start("/Logger/QueuePeak", WpiLogWriter.INT64, ""), peak, now);
+            ring.putDouble(ring.start("/Logger/PushNs", WpiLogWriter.DOUBLE, meta("ns", Policy.ON_CHANGE)), costNs, now);
+            StringBuilder summary = new StringBuilder()
+                    .append(values).append(" values, ").append(dropped).append(" dropped, queue peak ").append(peak)
+                    .append(", ").append(Math.round(costNs)).append(" ns per value");
+            for (Tunable t : tunables()) summary.append("; ").append(t.name).append(" = ").append(t.get());
+            event("STOP", summary.toString());
+            closed = true;
+        }
+        ring.close();
+    }
+
+    // ---- OpMode hooks ----------------------------------------------------------------------------------
+
+    private static OpModeManagerImpl manager() {
+        try {
+            return OpModeManagerImpl.getOpModeManagerOfActivity(AppUtil.getInstance().getActivity());
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private void attach(final OpMode opMode, OpModeManagerImpl manager) {
+        if (manager == null) {
+            event("Logger", "no OpMode manager: phase and close are up to the OpMode");
+            return;
+        }
+        hooks = new OpModeManagerNotifier.Notifications() {
+            @Override public void onOpModePreInit(OpMode op) {}
+
+            @Override public void onOpModePreStart(OpMode op) {
+                if (op == opMode && !closed) {
+                    phase.set("RUN");
+                    event("START", "");
+                }
+            }
+
+            @Override public void onOpModePostStop(OpMode op) {
+                if (op == opMode) close();
+            }
+        };
+        try {
+            manager.registerListener(hooks);
+        } catch (Throwable e) {
+            event("Logger", "could not hook the OpMode: " + e);
+        }
+    }
+
+    static String opModeName(OpMode opMode, OpModeManagerImpl manager) {
+        try {
+            if (manager != null && manager.getActiveOpMode() == opMode) {
+                String n = manager.getActiveOpModeName();
+                if (n != null && !n.isEmpty()) return n;
+            }
+        } catch (Throwable ignored) {
+            // fall through to the annotations
+        }
+        return nameFromAnnotations(opMode.getClass());
+    }
+
+    /** The {@code @TeleOp} or {@code @Autonomous} name, else the class's simple name. */
+    static String nameFromAnnotations(Class<?> c) {
+        TeleOp t = c.getAnnotation(TeleOp.class);
+        if (t != null && !t.name().isEmpty()) return t.name();
+        Autonomous a = c.getAnnotation(Autonomous.class);
+        if (a != null && !a.name().isEmpty()) return a.name();
+        return c.getSimpleName();
+    }
+
+    static String safeFileName(String s) {
+        String out = (s == null ? "" : s).trim().replaceAll("[^A-Za-z0-9._-]+", "_");
+        return out.isEmpty() ? "OpMode" : out;
+    }
+
+    // ---- Channels --------------------------------------------------------------------------------------
+
+    /** A declared channel. Subclasses hold the latest value for the live server. */
+    public abstract static class Channel {
+        final MatchLog log;
+        final int id;
+        final String name, type, unit;
+        final Policy policy;
+        private boolean written;
+        private long lastWriteNs;
+
+        Channel(MatchLog log, String name, String type, String unit, Policy policy) {
+            this.log = log;
+            this.name = name;
+            this.type = type;
+            this.unit = unit == null ? "" : unit;
+            this.policy = policy;
+            this.id = log.ring.start(name, type, meta(this.unit, policy));
+        }
+
+        public final String name() { return name; }
+        /** The WPILOG type: double, boolean, int64, string or struct:Pose2d. */
+        public final String type() { return type; }
+        public final String unit() { return unit; }
+        public final Policy policy() { return policy; }
+
+        /** The first path part: "/Turret/TargetDeg" is in group "Turret". */
+        public final String group() {
+            int start = name.startsWith("/") ? 1 : 0, end = name.indexOf('/', start);
+            return end < 0 ? "" : name.substring(start, end);
+        }
+
+        /** The latest value as text ("" before the first set). */
+        public abstract String latestText();
+
+        /** When this set should be written: its timestamp, or -1 to skip. Called from the setting thread. */
+        final long dueAt(boolean changed) {
+            if (log.closed) return -1;
+            if (policy.onChange && written && !changed) return -1;
+            long now = System.nanoTime();
+            if (policy.minIntervalNs > 0 && written && now - lastWriteNs < policy.minIntervalNs) return -1;
+            written = true;
+            lastWriteNs = now;
+            return now;
+        }
+
+        @Override public String toString() {
+            return name + " (" + type + (unit.isEmpty() ? "" : ", " + unit) + ", " + policy + ")";
+        }
+    }
+
+    public static final class Number extends Channel {
+        private volatile double latest = Double.NaN;
+        private volatile boolean hasValue;
+        private long lastBits;
+
+        Number(MatchLog log, String name, String unit, Policy policy) {
+            super(log, name, WpiLogWriter.DOUBLE, unit, policy);
+        }
+
+        public void set(double v) {
+            latest = v;
+            hasValue = true;
+            long bits = Double.doubleToLongBits(v);
+            long now = dueAt(bits != lastBits);
+            if (now < 0) return;
+            lastBits = bits;
+            log.ring.putDouble(id, v, now);
+        }
+
+        public double get() { return latest; }
+        @Override public String latestText() { return hasValue ? String.valueOf(latest) : ""; }
+    }
+
+    public static final class Flag extends Channel {
+        private volatile int latest = -1;     // -1 before the first set
+        private boolean last;
+
+        Flag(MatchLog log, String name, Policy policy) {
+            super(log, name, WpiLogWriter.BOOLEAN, "", policy);
+        }
+
+        public void set(boolean v) {
+            latest = v ? 1 : 0;
+            long now = dueAt(v != last);
+            if (now < 0) return;
+            last = v;
+            log.ring.putBoolean(id, v, now);
+        }
+
+        public boolean get() { return latest == 1; }
+        @Override public String latestText() { return latest < 0 ? "" : latest == 1 ? "true" : "false"; }
+    }
+
+    public static final class Int extends Channel {
+        private volatile long latest;
+        private volatile boolean hasValue;
+        private long last;
+
+        Int(MatchLog log, String name, String unit, Policy policy) {
+            super(log, name, WpiLogWriter.INT64, unit, policy);
+        }
+
+        public void set(long v) {
+            latest = v;
+            hasValue = true;
+            long now = dueAt(v != last);
+            if (now < 0) return;
+            last = v;
+            log.ring.putInt64(id, v, now);
+        }
+
+        public long get() { return latest; }
+        @Override public String latestText() { return hasValue ? String.valueOf(latest) : ""; }
+    }
+
+    public static final class Text extends Channel {
+        private volatile String latest;
+        private String last;
+
+        Text(MatchLog log, String name, Policy policy) {
+            super(log, name, WpiLogWriter.STRING, "", policy);
+        }
+
+        /** Null is logged as "". Pass an enum's {@code name()} for modes: same text, no new string. */
+        public void set(String v) {
+            if (v == null) v = "";
+            latest = v;
+            long now = dueAt(!v.equals(last));
+            if (now < 0) return;
+            last = v;
+            log.ring.putString(id, v, now);
+        }
+
+        public String get() { return latest; }
+        @Override public String latestText() { return latest == null ? "" : latest; }
+    }
+
+    /** A WPILib {@code Pose2d} struct: x and y in meters, heading in radians (counter-clockwise). */
+    public static final class Pose extends Channel {
+        private volatile double x = Double.NaN, y = Double.NaN, heading = Double.NaN;
+        private double lx = Double.NaN, ly = Double.NaN, lh = Double.NaN;
+
+        Pose(MatchLog log, String name, Policy policy) {
+            super(log, name, POSE_TYPE, "m", policy);
+        }
+
+        public void set(double xMeters, double yMeters, double headingRad) {
+            x = xMeters;
+            y = yMeters;
+            heading = headingRad;
+            boolean changed = Double.doubleToLongBits(xMeters) != Double.doubleToLongBits(lx)
+                    || Double.doubleToLongBits(yMeters) != Double.doubleToLongBits(ly)
+                    || Double.doubleToLongBits(headingRad) != Double.doubleToLongBits(lh);
+            long now = dueAt(changed);
+            if (now < 0) return;
+            lx = xMeters;
+            ly = yMeters;
+            lh = headingRad;
+            log.ring.putPose(id, xMeters, yMeters, headingRad, now);
+        }
+
+        /** Same, from inches (FTC and Pedro units); stored in meters. */
+        public void setInches(double xInches, double yInches, double headingRad) {
+            set(xInches * METERS_PER_INCH, yInches * METERS_PER_INCH, headingRad);
+        }
+
+        public double x() { return x; }
+        public double y() { return y; }
+        public double heading() { return heading; }
+        @Override public String latestText() { return Double.isNaN(x) ? "" : x + "," + y + "," + heading; }
+    }
+
+    /** A number the live dashboard can change; see {@link MatchLog#tunable}. */
+    public static final class Tunable extends Channel {
+        public enum Result { OK, READONLY, OUT_OF_RANGE }
+
+        final double min, max;
+        private final DoubleSupplier getter;
+        private final DoubleConsumer setter;
+
+        Tunable(MatchLog log, String name, String unit, double min, double max, DoubleSupplier getter, DoubleConsumer setter) {
+            super(log, name, WpiLogWriter.DOUBLE, unit, Policy.ON_CHANGE);
+            this.min = min;
+            this.max = max;
+            this.getter = getter;
+            this.setter = setter;
+        }
+
+        public double min() { return min; }
+        public double max() { return max; }
+        public double get() { return getter.getAsDouble(); }
+
+        /** Changes the value if tuning is allowed and it is within limits; logs it and a Tune event. */
+        public Result apply(double v) {
+            if (!log.tuningAllowed) return Result.READONLY;
+            if (Double.isNaN(v) || v < min || v > max) return Result.OUT_OF_RANGE;
+            double was = get();
+            setter.accept(v);
+            record(v);
+            log.event("Tune", name + " = " + v + " (was " + was + ")");
+            return Result.OK;
+        }
+
+        /** Logs the current value if the code changed it itself (optional; call it every loop if it might). */
+        public void sync() {
+            record(get());
+        }
+
+        synchronized void record(double v) {
+            long bits = Double.doubleToLongBits(v);
+            long now = dueAt(bits != lastBits);
+            if (now < 0) return;
+            lastBits = bits;
+            log.ring.putDouble(id, v, now);
+        }
+
+        private long lastBits;
+
+        @Override public String latestText() { return String.valueOf(get()); }
+    }
+}

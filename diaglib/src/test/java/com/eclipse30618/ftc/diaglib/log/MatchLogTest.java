@@ -1,0 +1,207 @@
+package com.eclipse30618.ftc.diaglib.log;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
+import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
+import java.io.File;
+import java.util.List;
+import org.json.JSONObject;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+public final class MatchLogTest {
+    @Rule public TemporaryFolder tmp = new TemporaryFolder();
+
+    private MatchLog open() {
+        return MatchLog.open(tmp.getRoot(), "Qual2 TeleOp", RunInfo.of("RED", "b42").with("git", "abc123"));
+    }
+
+    private static WpiLogTestReader read(MatchLog log) throws Exception {
+        return new WpiLogTestReader(log.file().toPath());
+    }
+
+    @Test public void fileIsNamedByTimeAndOpModeAndHeaderHoldsTheRun() throws Exception {
+        MatchLog log = open();
+        log.close();
+        assertTrue(log.file().getName().matches("\\d{4}_\\d\\d_\\d\\d__\\d\\d_\\d\\d_\\d\\d__Qual2_TeleOp\\.wpilog"));
+        WpiLogTestReader r = read(log);
+        JSONObject h = new JSONObject(r.header);
+        assertEquals(MatchLog.VERSION, h.getString("diaglib"));
+        assertEquals("Qual2 TeleOp", h.getString("opMode"));
+        assertEquals("RED", h.getString("alliance"));
+        assertEquals("abc123", h.getString("git"));
+        assertEquals("b42", r.only("/Metadata/build").asString());
+        assertNull(log.error());
+    }
+
+    @Test public void twoLogsInTheSameSecondGetDifferentFiles() {
+        MatchLog a = open(), b = open();
+        a.close();
+        b.close();
+        assertFalse(a.file().equals(b.file()));
+    }
+
+    @Test public void numbersAreWrittenEveryLoopWithTheirUnit() throws Exception {
+        MatchLog log = open();
+        MatchLog.Number n = log.number("/Turret/TargetDeg", "deg");
+        for (int i = 0; i < 5; i++) n.set(10);
+        assertEquals(10, n.get(), 0);
+        log.close();
+        List<WpiLogTestReader.Record> r = read(log).named("/Turret/TargetDeg");
+        assertEquals(5, r.size());
+        assertEquals(new JSONObject("{\"unit\":\"deg\",\"policy\":\"every loop\"}").toString(),
+                new JSONObject(r.get(0).entry.metadata).toString());
+    }
+
+    @Test public void flagsIntegersAndTextAreWrittenOnChange() throws Exception {
+        MatchLog log = open();
+        MatchLog.Flag f = log.flag("/Shot/Ready");
+        MatchLog.Int step = log.integer("/Auto/Step", "");
+        MatchLog.Text mode = log.text("/Shot/Mode");
+        boolean[] flags = {false, false, true, true, false};
+        String[] modes = {"PINPOINT", "PINPOINT", "CAMERA", "CAMERA", "PINPOINT"};
+        for (int i = 0; i < 5; i++) {
+            f.set(flags[i]);
+            step.set(i / 2);
+            mode.set(new String(modes[i]));    // equal text, new object: still no write
+        }
+        log.close();
+        WpiLogTestReader r = read(log);
+        assertEquals(3, r.named("/Shot/Ready").size());
+        assertEquals(3, r.named("/Auto/Step").size());
+        assertEquals(3, r.named("/Shot/Mode").size());
+        assertEquals("CAMERA", r.named("/Shot/Mode").get(1).asString());
+    }
+
+    @Test public void maxHzLimitsWritesButKeepsTheLatest() throws Exception {
+        MatchLog log = open();
+        MatchLog.Number n = log.number("/Vision/RangeIn", "in", Policy.maxHz(10));
+        long end = System.nanoTime() + 350_000_000L;
+        int calls = 0;
+        while (System.nanoTime() < end) {
+            n.set(calls++);
+            Thread.sleep(1);
+        }
+        assertEquals(calls - 1, n.get(), 0);
+        log.close();
+        int written = read(log).named("/Vision/RangeIn").size();
+        assertTrue("written " + written + " of " + calls, written >= 3 && written <= 5);
+    }
+
+    @Test public void posesAreWpilibPose2dStructsInMeters() throws Exception {
+        MatchLog log = open();
+        MatchLog.Pose p = log.pose("/Odometry/Robot");
+        log.pose("/Auto/Target");                       // the schema is written once
+        p.setInches(100, 50, Math.PI);
+        log.close();
+        WpiLogTestReader r = read(log);
+        WpiLogTestReader.Record rec = r.only("/Odometry/Robot");
+        assertEquals("struct:Pose2d", rec.entry.type);
+        assertEquals(2.54, rec.asDouble(0), 1e-12);
+        assertEquals(1.27, rec.asDouble(1), 1e-12);
+        assertEquals(Math.PI, rec.asDouble(2), 0);
+        assertEquals("Translation2d translation;Rotation2d rotation", r.only("/.schema/struct:Pose2d").asString());
+        assertEquals("double x;double y", r.only("/.schema/struct:Translation2d").asString());
+        assertEquals("double value", r.only("/.schema/struct:Rotation2d").asString());
+    }
+
+    @Test public void tunablesAreReadOnlyUntilAllowedAndEveryChangeIsLogged() throws Exception {
+        MatchLog log = open();
+        final double[] p = {0.2};
+        MatchLog.Tunable t = log.tunable("/Shooter/P", "", 0, 1, () -> p[0], v -> p[0] = v);
+        assertEquals(MatchLog.Tunable.Result.READONLY, t.apply(0.5));
+        log.allowTuning(true);
+        assertEquals(MatchLog.Tunable.Result.OUT_OF_RANGE, t.apply(1.5));
+        assertEquals(MatchLog.Tunable.Result.OUT_OF_RANGE, t.apply(Double.NaN));
+        assertEquals(MatchLog.Tunable.Result.OK, t.apply(0.5));
+        assertEquals(0.5, p[0], 0);
+        p[0] = 0.7;                                     // the code changed it itself
+        t.sync();
+        t.sync();
+        log.close();
+        WpiLogTestReader r = read(log);
+        List<WpiLogTestReader.Record> values = r.named("/Shooter/P");
+        assertEquals(3, values.size());                 // start, apply, sync
+        assertEquals(0.2, values.get(0).asDouble(), 0);
+        assertEquals(0.5, values.get(1).asDouble(), 0);
+        assertEquals(0.7, values.get(2).asDouble(), 0);
+        List<WpiLogTestReader.Record> events = r.named(MatchLog.EVENTS);
+        assertEquals("Tune: /Shooter/P = 0.5 (was 0.2)", events.get(0).asString());
+        assertTrue(events.get(events.size() - 1).asString().endsWith("; /Shooter/P = 0.7"));
+    }
+
+    @Test public void closeWritesThePhaseTotalsAndAStopEvent() throws Exception {
+        MatchLog log = open();
+        MatchLog.Number n = log.number("/x", "");
+        for (int i = 0; i < 100; i++) n.set(i);
+        log.event("Support", "pose reset");
+        log.close();
+        log.close();                                    // twice is fine
+        n.set(1);                                       // after close: ignored, not counted as dropped
+        assertFalse(log.isOpen());
+        WpiLogTestReader r = read(log);
+        List<WpiLogTestReader.Record> phase = r.named(MatchLog.PHASE);
+        assertEquals("INIT", phase.get(0).asString());
+        assertEquals("STOP", phase.get(phase.size() - 1).asString());
+        long values = r.only("/Logger/Values").asLong();
+        assertTrue("values " + values, values >= 100);
+        assertEquals(0, r.only("/Logger/Dropped").asLong());
+        assertEquals(0, log.dropped());
+        List<WpiLogTestReader.Record> events = r.named(MatchLog.EVENTS);
+        assertEquals("Support: pose reset", events.get(0).asString());
+        assertTrue(events.get(1).asString().startsWith("STOP: "));
+        assertEquals(100, r.named("/x").size());
+    }
+
+    @Test public void declaringANameTwiceReturnsTheSameChannelOrFailsOnAnotherType() {
+        MatchLog log = open();
+        MatchLog.Number a = log.number("/x", "deg");
+        assertSame(a, log.number("/x", "deg"));
+        try {
+            log.flag("/x");
+            fail("expected a type clash");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("/x"));
+        }
+        log.close();
+    }
+
+    @Test public void channelsAreListedInOrderWithTheirGroup() {
+        MatchLog log = open();
+        log.number("/Turret/TargetDeg", "deg");
+        log.flag("/Shot/Ready");
+        List<MatchLog.Channel> c = log.channels();
+        assertEquals(MatchLog.PHASE, c.get(0).name());
+        assertEquals("Turret", c.get(1).group());
+        assertEquals("/Shot/Ready (boolean, on change)", c.get(2).toString());
+        log.close();
+    }
+
+    @TeleOp(name = "Qual2 TeleOp") static final class NamedTeleOp {}
+    @Autonomous(name = "Park Auto 1") static final class NamedAuto {}
+    @TeleOp static final class Unnamed {}
+
+    @Test public void opModeNamesComeFromTheAnnotations() {
+        assertEquals("Qual2 TeleOp", MatchLog.nameFromAnnotations(NamedTeleOp.class));
+        assertEquals("Park Auto 1", MatchLog.nameFromAnnotations(NamedAuto.class));
+        assertEquals("Unnamed", MatchLog.nameFromAnnotations(Unnamed.class));
+        assertEquals("Park_Auto_1", MatchLog.safeFileName("Park Auto 1"));
+        assertEquals("a_b", MatchLog.safeFileName("a/:b"));
+        assertEquals("OpMode", MatchLog.safeFileName(" "));
+    }
+
+    @Test public void runInfoJsonEscapes() throws Exception {
+        String json = RunInfo.of("BL\"UE", "x\\y").with("note", "a\nb").toJson();
+        JSONObject o = new JSONObject(json);
+        assertEquals("BL\"UE", o.getString("alliance"));
+        assertEquals("x\\y", o.getString("build"));
+        assertEquals("a\nb", o.getString("note"));
+    }
+}

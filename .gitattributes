@@ -1,0 +1,2 @@
+# Golden WPILOG files are compared byte for byte.
+*.wpilog binary

@@ -50,6 +50,7 @@ or atomic holders.
 
 ```text
 diaglib/   Android library published as com.eclipse30618.ftc:diaglib
+           log/ is the WPILOG match log (MatchLog)
 examples/  Copyable FTC OpMode examples
 ```
 
@@ -142,6 +143,36 @@ Groups with graph set to false still contribute telemetry fields. Controls
 come from the running config registry. To advertise camera endpoints, pass
 the OpMode's LimelightTunnelManager as the third argument to SchemaDiagBus.
 Both ports use the diagnostics host. Legacy HELLO and FIELDS remain supported.
+
+## Match log (WPILOG, new in 1.0.0, in progress)
+
+`com.eclipse30618.ftc.diaglib.log.MatchLog` writes one WPILOG file per run, the format AdvantageScope opens. It needs no YAML: declaring a channel in code is what logs it. The robot loop only copies each value into a ring; a low-priority thread writes the file, saves every 250 ms and forces it onto storage every second.
+
+```java
+MatchLog log = MatchLog.open(this, RunInfo.of("RED", BuildInfo.ID));   // in INIT; closes itself after STOP
+MatchLog.Number target = log.number("/Turret/TargetDeg", "deg");       // written every loop
+MatchLog.Flag ready    = log.flag("/Shot/Ready");                      // written when it changes
+MatchLog.Text mode     = log.text("/Shot/Mode");
+MatchLog.Pose pose     = log.pose("/Odometry/Robot");                  // WPILib Pose2d, meters
+MatchLog.Number range  = log.number("/Vision/RangeIn", "in", Policy.maxHz(20));
+MatchLog.Tunable p     = log.tunable("/Shooter/P", "", 0, 1, () -> shooterP, v -> shooterP = v);
+
+// every loop
+target.set(turretDeg);
+ready.set(aimed);
+mode.set(shotMode.name());
+pose.setInches(x, y, headingRad);
+log.event("Support", "pose reset in the audience-wall corner");          // also copied to RobotLog
+```
+
+- Files: `/sdcard/FIRST/diaglib/logs/yyyy_MM_dd__HH_mm_ss__<OpMode>.wpilog`. The header holds the run information as JSON (also under `/Metadata/*`). `/Robot/Phase` is INIT, RUN, STOP; `/Events` holds START, STOP and your events.
+- At STOP: `/Logger/Values`, `/Logger/Dropped`, `/Logger/QueuePeak`, `/Logger/PushNs` and a STOP event with the tunables' final values.
+- Cost on a Control Hub: about 0.05 ms per loop for 30 values. Through a power cut it kept every sample; the CSV and text logs lost about 2.4 s.
+- A full ring drops values and counts them; the loop never waits. Logging never throws into robot code (check `log.error()`), except when one name is declared twice with different types.
+- Tunables are logged with every change. They can be changed only when `allowTuning(true)` is on (the live server will turn it on).
+- The writer's output is byte-for-byte identical to NextFTC's `WPILogWriter`. `diaglib/src/test/resources/golden/all-types.wpilog` is the reference file for readers. To regenerate it after an intended format change, run the tests with `-Ddiaglib.writeGolden=<folder>`.
+
+Download logs with `adb pull /sdcard/FIRST/diaglib/logs ./logs`. Download over the DiagServer protocol is planned (protocol version 3).
 
 ## Match recording
 
