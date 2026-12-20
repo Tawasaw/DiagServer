@@ -2,6 +2,10 @@ package com.eclipse30618.ftc.diaglib;
 
 /**
  * Helper that starts/stops Limelight TCP proxies with one call.
+ *
+ * <p>Ports 5801, 5802, 5805 and 5807 are tunnels of their own. 5800 (the annotated MJPEG stream, which the
+ * Limelight web UI and dashboards' previews load) is shared with AdvantageScope's RLOG server by
+ * {@link com.eclipse30618.ftc.diaglib.live.SharedPort}: this tunnel gets that port's HTTP connections.
  */
 public final class LimelightTunnelManager implements AutoCloseable {
     private static final String DEFAULT_USB_IP = "172.29.0.1";
@@ -40,7 +44,8 @@ public final class LimelightTunnelManager implements AutoCloseable {
     public static LimelightTunnelManager createDefault() {
         return new LimelightTunnelManager(
                 new LimelightTunnel(DEFAULT_BIND_HOST, MJPEG_PORT, DEFAULT_USB_IP, MJPEG_PORT),
-                new LimelightTunnel(DEFAULT_BIND_HOST, DATA_PORT, DEFAULT_USB_IP, DATA_PORT),
+                new LimelightTunnel(
+                        com.eclipse30618.ftc.diaglib.live.SharedPort.get(), DEFAULT_USB_IP, DATA_PORT),
                 new LimelightTunnel(DEFAULT_BIND_HOST, RAW_MJPEG_PORT, DEFAULT_USB_IP, RAW_MJPEG_PORT),
                 new LimelightTunnel(
                         DEFAULT_BIND_HOST, WEBSOCKET_PORT, DEFAULT_USB_IP, WEBSOCKET_PORT),

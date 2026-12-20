@@ -36,7 +36,7 @@ public final class SwitchTest {
     @Before public void setUp() {
         settings = new LiveSettings(new File(tmp.getRoot(), "FIRST/diaglib/settings.properties"));
         LiveServer.useSettings(settings);
-        app = new LiveServers(0, 0, tmp.getRoot(), 100);  // never binds 5599/5810; in a sandbox it just keeps retrying
+        app = new LiveServers(0, 0, tmp.getRoot(), 100);  // never binds 5599/5800; in a sandbox it just keeps retrying
         LiveServers.useInstance(app);
         server = app.live();
         rlog = app.rlog();
@@ -72,7 +72,8 @@ public final class SwitchTest {
 
     @Test public void theRlogPortComesFromTheSettingsFileElseTheDefault() throws Exception {
         assertEquals(RlogServer.DEFAULT_PORT, settings.rlogPort());
-        assertEquals(5810, RlogServer.DEFAULT_PORT);
+        assertEquals(5800, RlogServer.DEFAULT_PORT);
+        assertEquals(SharedPort.PORT, RlogServer.DEFAULT_PORT);
         settings.file().getParentFile().mkdirs();
         for (String bad : new String[] {"", "abc", "0", "65536", "-1", "5810.5", "123456"}) {
             Files.write(settings.file().toPath(), ("rlog.port=" + bad + "\n").getBytes(StandardCharsets.UTF_8));

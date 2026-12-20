@@ -5,8 +5,9 @@ import java.io.File;
 
 /**
  * The app's live servers: one {@link LiveHub} (and its thread, {@link HubThread}) feeding the protocol-3
- * {@link LiveServer} (dashboards, TCP 5599) and the {@link RlogServer} (AdvantageScope, TCP 5810 or
- * {@code rlog.port} in {@code FIRST/diaglib/settings.properties}). They are switched on and off together by
+ * {@link LiveServer} (dashboards, TCP 5599) and the {@link RlogServer} (AdvantageScope, TCP 5800 shared with the
+ * Limelight tunnel by {@link SharedPort}, or {@code rlog.port} in {@code FIRST/diaglib/settings.properties}). They
+ * are switched on and off together by
  * {@link LiveServer#setEnabled} ("Enable DiagServer" / "Disable DiagServer"); either can fail to bind its
  * port without affecting the other.
  */

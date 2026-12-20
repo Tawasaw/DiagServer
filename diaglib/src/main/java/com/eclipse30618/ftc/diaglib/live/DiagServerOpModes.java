@@ -68,8 +68,10 @@ public final class DiagServerOpModes {
             telemetry.addData("Saved", LiveServer.enabled() ? "on (stays on after a restart)" : "off (stays off after a restart)");
             if (on) {
                 telemetry.addLine("Connect a dashboard to the robot's address, TCP " + LiveServer.PORT + ".");
-                telemetry.addLine("AdvantageScope: Connect to Robot, live source RLOG Server, RLOG port "
-                        + servers.rlog().port() + ".");
+                int rlogPort = servers.rlog().port();
+                telemetry.addLine(rlogPort == RlogServer.DEFAULT_PORT
+                        ? "AdvantageScope: File > Connect to Robot > RLOG Server (default settings)."
+                        : "AdvantageScope: Connect to Robot, live source RLOG Server, RLOG port " + rlogPort + ".");
                 telemetry.addLine("Turn it off for competition: run Disable DiagServer.");
             } else {
                 telemetry.addLine("Tunables are read-only. Match logs are still written.");

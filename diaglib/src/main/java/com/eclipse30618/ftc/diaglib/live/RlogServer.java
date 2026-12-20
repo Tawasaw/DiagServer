@@ -17,9 +17,13 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * AdvantageScope's live source "RLOG Server": the attached {@link MatchLog} as AdvantageKit's RLOG stream
- * (revision 2, see {@link RlogEncoder}), on TCP {@link #DEFAULT_PORT} (set AdvantageScope's "RLOG Port"
- * preference to match). It is fed from the same {@link LiveHub} as the protocol-3 {@link LiveServer} and is
- * switched on and off with it ("Enable DiagServer"); it only sends, so tunables are changed over protocol 3.
+ * (revision 2, see {@link RlogEncoder}), on TCP {@link #DEFAULT_PORT}, AdvantageScope's default RLOG port. It is
+ * fed from the same {@link LiveHub} as the protocol-3 {@link LiveServer} and is switched on and off with it
+ * ("Enable DiagServer"); it only sends, so tunables are changed over protocol 3.
+ *
+ * <p>On 5800 it shares the port with the Limelight tunnel through {@link SharedPort}, which gives it every
+ * connection that doesn't start with an HTTP method (AdvantageScope's heartbeat, or silence). On any other port
+ * ({@code rlog.port} in {@code settings.properties}) it binds the port alone.
  *
  * <p>The network framing is AdvantageKit's {@code RLOGServer}'s, which AdvantageScope's main process reads:
  * each frame is a 4-byte big-endian length and that many bytes; an empty frame is a keepalive. A client's
@@ -37,8 +41,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * Nothing here throws into robot code; a busy port is retried every 2 s.
  */
 public final class RlogServer {
-    /** Outside Limelight's 5800–5809 (diaglib's Limelight tunnels use 5800–5807) and AdvantageKit's 5800. */
-    public static final int DEFAULT_PORT = 5810;
+    /** AdvantageKit's and AdvantageScope's 5800, shared with the Limelight tunnel's 5800 ({@link SharedPort}). */
+    public static final int DEFAULT_PORT = SharedPort.PORT;
     public static final int RATE_HZ = 50;
     static final long CYCLE_NS = 1_000_000_000L / RATE_HZ;
     static final int MAX_CLIENTS = 8;
@@ -50,6 +54,7 @@ public final class RlogServer {
     private static final byte[] FINISH = new byte[0];
 
     private final int port;
+    private final SharedPort shared;                            // non-null: connections come sorted from it
     private final HubThread hubs;
     private final LiveHub hub;
     private final int queueFrames;
@@ -80,13 +85,23 @@ public final class RlogServer {
         }
     };
 
-    /** A server fed from {@code hubs} on {@code port} (0 = any free port, see {@link #localPort()}). */
+    /** A server fed from {@code hubs} on {@code port} (0 = any free port, see {@link #localPort()}); 5800 is shared. */
     RlogServer(int port, HubThread hubs) {
         this(port, hubs, QUEUE_FRAMES, HEARTBEAT_TIMEOUT_NS);
     }
 
     RlogServer(int port, HubThread hubs, int queueFrames, long heartbeatTimeoutNs) {
+        this(port, port == SharedPort.PORT ? SharedPort.get() : null, hubs, queueFrames, heartbeatTimeoutNs);
+    }
+
+    /** A server taking its connections from {@code shared} (tests use a sharer of their own). */
+    RlogServer(SharedPort shared, HubThread hubs, int queueFrames, long heartbeatTimeoutNs) {
+        this(shared.port(), shared, hubs, queueFrames, heartbeatTimeoutNs);
+    }
+
+    private RlogServer(int port, SharedPort shared, HubThread hubs, int queueFrames, long heartbeatTimeoutNs) {
         this.port = port;
+        this.shared = shared;
         this.hubs = hubs;
         this.hub = hubs.hub;
         this.queueFrames = queueFrames;
@@ -109,11 +124,22 @@ public final class RlogServer {
             feed.described(hub.description());
         }
         hubs.join(user);
+        if (shared != null) {
+            shared.setRlog(take);
+            LiveServer.log("RLOG server on, TCP " + port + " (shared with the Limelight tunnel)");
+            return;
+        }
         acceptThread = new Thread(() -> acceptLoop(r), "DiagServer RLOG accept");
         acceptThread.setDaemon(true);
         acceptThread.start();
         LiveServer.log("RLOG server on, TCP " + port);
     }
+
+    /** {@link SharedPort}'s RLOG side: the bytes it read are heartbeats like any others. */
+    private final SharedPort.Handler take = link -> {
+        link.readTimeout(0);                                    // the sorter's timeout would end the reader
+        connect(link.in(), link.out(), link);
+    };
 
     /** Disconnects everyone and stops listening. */
     public void stop() {
@@ -127,37 +153,45 @@ public final class RlogServer {
             acceptThread = null;
             boundPort = -1;
         }
-        closeServerSocket();
+        if (shared != null) shared.clearRlog(take);
+        else closeServerSocket();
         for (Connection c : connections) c.close();
         connections.clear();
         hub.removeClient(feed);
         synchronized (hub.lock) {
             feed.encoder = null;
         }
-        a.interrupt();
-        LiveServer.joinQuietly(a);
+        if (a != null) {
+            a.interrupt();
+            LiveServer.joinQuietly(a);
+        }
         hubs.leave(user);
         LiveServer.log("RLOG server off");
     }
 
     public boolean isRunning() { return run != null; }
     /** Whether the port is bound (false while waiting for a busy port). */
-    public boolean isListening() { return run != null && server != null; }
+    public boolean isListening() { return run != null && (shared != null ? shared.isListening() : server != null); }
     public int clients() { return connections.size(); }
     /** The bound port, or -1. */
-    public int localPort() { return boundPort; }
+    public int localPort() {
+        if (run == null) return -1;
+        return shared != null ? shared.localPort() : boundPort;
+    }
+    /** Whether it shares TCP 5800 with the Limelight tunnel ({@link SharedPort}). */
+    public boolean isShared() { return shared != null; }
     /** The port it listens on (0: any free port). */
     public int port() { return port; }
     /** Frames not sent to slow clients, and events not kept, since it was created. */
     public long dropped() { return dropped.get(); }
 
-    /** One line for telemetry: "off", "on: TCP 5810, 1 client", or why it isn't listening. */
+    /** One line for telemetry: "off", "on: TCP 5800 (shared with Limelight), 1 client", or why it isn't listening. */
     public String status() {
         if (run == null) return "off";
-        String p = problem;
+        String p = shared != null ? shared.problem() : problem;
         StringBuilder b = new StringBuilder("on: ");
-        if (server == null) b.append("not listening (").append(p == null ? "starting" : p).append(')');
-        else b.append("TCP ").append(boundPort);
+        if (!isListening()) b.append("not listening (").append(p == null ? "starting" : p).append(')');
+        else b.append("TCP ").append(localPort()).append(shared != null ? " (shared with Limelight)" : "");
         b.append(", ").append(connections.size()).append(connections.size() == 1 ? " client" : " clients");
         long d = dropped.get();
         if (d > 0) b.append(", ").append(d).append(" frames dropped");

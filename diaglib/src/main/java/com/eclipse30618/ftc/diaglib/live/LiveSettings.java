@@ -43,7 +43,8 @@ final class LiveSettings {
 
     /**
      * The TCP port of the {@link RlogServer}: {@code rlog.port} if it is a whole number from 1 to 65535, else
-     * {@link RlogServer#DEFAULT_PORT}. Edit the file by hand to change it (read at app start).
+     * {@link RlogServer#DEFAULT_PORT} (5800, shared with the Limelight tunnel). Another port is RLOG's alone. Edit
+     * the file by hand to change it (read at app start).
      */
     int rlogPort() {
         String v = load().getProperty(RLOG_PORT, "").trim();
