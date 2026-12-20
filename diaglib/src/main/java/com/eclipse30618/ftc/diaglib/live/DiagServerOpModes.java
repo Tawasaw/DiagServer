@@ -9,8 +9,9 @@ import org.firstinspires.ftc.robotcore.internal.opmode.OpModeMeta;
  * Adds "Enable DiagServer" and "Disable DiagServer" to the Driver Station's TeleOp list (group
  * {@code diaglib}), the way FTC Dashboard adds its own switch: the SDK calls every public static
  * {@code @OpModeRegistrar} method it finds in the app, libraries included, when it builds the OpMode list.
- * Pressing INIT on one switches the live server and saves the choice; the same call at app start starts the
- * server if it was left on. Nothing for a team to add to TeamCode.
+ * Pressing INIT on one switches the live servers ({@link LiveServers}) and
+ * saves the choice; the same call at app start starts them if they were left on. Nothing for a team to add to
+ * TeamCode.
  */
 public final class DiagServerOpModes {
     public static final String GROUP = "diaglib";
@@ -61,7 +62,8 @@ public final class DiagServerOpModes {
 
         private void show() {
             if (telemetry == null) return;
-            telemetry.addData("DiagServer", LiveServer.get().status());
+            LiveServers servers = LiveServers.get();
+            telemetry.addData("DiagServer", servers.live().status());
             telemetry.addData("Saved", LiveServer.enabled() ? "on (stays on after a restart)" : "off (stays off after a restart)");
             if (on) {
                 telemetry.addLine("Connect a dashboard to the robot's address, TCP " + LiveServer.PORT + ".");

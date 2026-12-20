@@ -28,18 +28,20 @@ public final class SwitchTest {
     @Rule public TemporaryFolder tmp = new TemporaryFolder();
 
     private LiveSettings settings;
+    private LiveServers app;
     private LiveServer server;
 
     @Before public void setUp() {
         settings = new LiveSettings(new File(tmp.getRoot(), "FIRST/diaglib/settings.properties"));
         LiveServer.useSettings(settings);
-        server = new LiveServer(0, tmp.getRoot(), 100);    // never binds 5599; in a sandbox it just keeps retrying
-        LiveServer.useInstance(server);
+        app = new LiveServers(0, tmp.getRoot(), 100);     // never binds 5599; in a sandbox it just keeps retrying
+        LiveServers.useInstance(app);
+        server = app.live();
     }
 
     @After public void tearDown() {
-        server.stop();
-        LiveServer.useInstance(null);
+        app.stop();
+        LiveServers.useInstance(null);
         LiveServer.useSettings(new LiveSettings(LiveSettings.defaultFile()));
     }
 

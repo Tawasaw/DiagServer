@@ -20,6 +20,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * {@link MatchLog} attaches to it from open to close. While it runs, attached logs accept tunable changes;
  * while it is off there is no listener and tunables are read-only. The match log is written either way.
  *
+ * <p>The app's server is in {@link LiveServers}, which owns the {@link LiveHub} it is fed from.
+ *
  * <p>Nothing here throws into robot code. If the port is in use (a protocol-2 {@code DiagServer} holds it)
  * the server logs it, says so in {@link #status()} and tries again every 2 s.
  */
@@ -29,14 +31,14 @@ public final class LiveServer {
     static final int MAX_CLIENTS = 8;
     static final int QUEUE_LINES = 1024;
     static final int MAX_LINE_BYTES = 4096;
-    static final long TICK_MS = 5, IDLE_TICK_MS = 50, RETRY_MS = 2000;
+    static final long RETRY_MS = 2000;
     private static final Charset UTF8 = Charset.forName("UTF-8");
     private static final String TAG = "DiagServer";
 
-    private static LiveServer instance;
     private static LiveSettings settings = new LiveSettings(LiveSettings.defaultFile());
 
     private final int port;
+    private final HubThread hubs;
     private final LiveHub hub;
     private final LogFiles logs;
     private final CopyOnWriteArrayList<Connection> connections = new CopyOnWriteArrayList<>();
@@ -44,7 +46,16 @@ public final class LiveServer {
     private volatile ServerSocket server;
     private volatile int boundPort = -1;
     private volatile String problem;
-    private Thread acceptThread, hubThread;
+    private Thread acceptThread;
+    private final HubThread.User user = new HubThread.User() {
+        @Override public int clients() {
+            return connections.size();
+        }
+
+        @Override public void afterTick(long nowNanos) {
+            for (Connection c : connections) if (c.queue.overflowed()) c.close();
+        }
+    };
 
     /** One start-to-stop span; threads from an earlier span see theirs switched off and end. */
     private static final class Run {
@@ -54,31 +65,30 @@ public final class LiveServer {
     // ---- The app's server ------------------------------------------------------------------------------
 
     /** The app's server (port 5599, logs from {@link MatchLog#defaultFolder()}); not started by this. */
-    public static synchronized LiveServer get() {
-        if (instance == null) instance = new LiveServer(PORT, MatchLog.defaultFolder(), MAX_RATE_HZ);
-        return instance;
+    public static LiveServer get() {
+        return LiveServers.get().live();
     }
 
-    /** Whether the server is switched on (saved in {@code FIRST/diaglib/settings.properties}; default off). */
+    /** Whether the live servers are switched on (saved in {@code FIRST/diaglib/settings.properties}; default off). */
     public static boolean enabled() {
         return settings().enabled();
     }
 
-    /** Switches the server on or off, saves the choice for the next app start, and starts or stops it. */
+    /** Switches the live servers on or off, saves the choice for the next app start, and starts or stops them. */
     public static void setEnabled(boolean on) {
         try {
             if (!settings().setEnabled(on)) log("could not save the setting in " + settings().file());
-            if (on) get().start();
-            else get().stop();
+            if (on) LiveServers.get().start();
+            else LiveServers.get().stop();
         } catch (Throwable e) {
             log("could not switch the live server " + (on ? "on" : "off") + ": " + e);
         }
     }
 
-    /** Starts the app's server if it is switched on (called at app start by {@link DiagServerOpModes}). */
+    /** Starts the app's servers if they are switched on (called at app start by {@link DiagServerOpModes}). */
     public static void startIfEnabled() {
         try {
-            if (enabled()) get().start();
+            if (enabled()) LiveServers.get().start();
         } catch (Throwable e) {
             log("could not start the live server: " + e);
         }
@@ -86,14 +96,22 @@ public final class LiveServer {
 
     static synchronized LiveSettings settings() { return settings; }
     static synchronized void useSettings(LiveSettings s) { settings = s; }   // tests
-    static synchronized void useInstance(LiveServer s) { instance = s; }     // tests
 
     // ---- One server --------------------------------------------------------------------------------------
 
-    /** A server on {@code port} (0 = any free port, see {@link #localPort()}) serving the logs in {@code logFolder}. */
+    /**
+     * A server on its own hub, on {@code port} (0 = any free port, see {@link #localPort()}), serving the logs
+     * in {@code logFolder} (tests).
+     */
     LiveServer(int port, File logFolder, int maxRateHz) {
+        this(port, logFolder, new HubThread(maxRateHz));
+    }
+
+    /** A server fed from {@code hubs}, which it shares with the other servers that join it. */
+    LiveServer(int port, File logFolder, HubThread hubs) {
         this.port = port;
-        this.hub = new LiveHub(maxRateHz);
+        this.hubs = hubs;
+        this.hub = hubs.hub;
         this.logs = new LogFiles(logFolder);
     }
 
@@ -103,38 +121,34 @@ public final class LiveServer {
         final Run r = new Run();
         run = r;
         problem = null;
-        hub.start(true);
+        hubs.join(user);
         acceptThread = new Thread(() -> acceptLoop(r), "DiagServer accept");
         acceptThread.setDaemon(true);
         acceptThread.start();
-        hubThread = new Thread(() -> hubLoop(r), "DiagServer live");
-        hubThread.setDaemon(true);
-        hubThread.setPriority(Thread.MIN_PRIORITY);
-        hubThread.start();
         log("live server on, TCP " + port);
     }
 
-    /** Disconnects everyone, stops listening and makes the attached log's tunables read-only. */
+    /**
+     * Disconnects everyone and stops listening. When no other server shares the hub, it also stops, and the
+     * attached log's tunables become read-only.
+     */
     public void stop() {
-        Thread a, h;
+        Thread a;
         synchronized (this) {
             Run r = run;
             if (r == null) return;
             r.on = false;
             run = null;
-            hub.stop();
             a = acceptThread;
-            h = hubThread;
-            acceptThread = hubThread = null;
+            acceptThread = null;
             boundPort = -1;
         }
         closeServerSocket();
         for (Connection c : connections) c.close();
         connections.clear();
         a.interrupt();
-        h.interrupt();
         joinQuietly(a);
-        joinQuietly(h);
+        hubs.leave(user);
         log("live server off");
     }
 
@@ -229,23 +243,6 @@ public final class LiveServer {
         hub.addClient(c.session);
         c.start();
         return true;
-    }
-
-    private void hubLoop(Run r) {
-        try {
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-        } catch (Throwable ignored) {
-            // host JVM
-        }
-        while (r.on) {
-            try {
-                hub.tick(System.nanoTime());
-            } catch (RuntimeException e) {
-                log("live server tick failed: " + e);
-            }
-            for (Connection c : connections) if (c.queue.overflowed()) c.close();
-            if (!sleep(connections.isEmpty() ? IDLE_TICK_MS : TICK_MS)) break;     // no clients: wake rarely
-        }
     }
 
     /** One client: a reader thread feeding its {@link Session}, a writer thread emptying its {@link OutQueue}. */
@@ -388,7 +385,7 @@ public final class LiveServer {
         closeQuietly(s);
     }
 
-    private static boolean sleep(long ms) {
+    static boolean sleep(long ms) {
         try {
             Thread.sleep(ms);
             return true;
@@ -397,7 +394,7 @@ public final class LiveServer {
         }
     }
 
-    private static void joinQuietly(Thread t) {
+    static void joinQuietly(Thread t) {
         if (t == null || t == Thread.currentThread()) return;
         try {
             t.join(1000);
@@ -406,7 +403,7 @@ public final class LiveServer {
         }
     }
 
-    private static void closeQuietly(java.io.Closeable c) {
+    static void closeQuietly(java.io.Closeable c) {
         if (c == null) return;
         try {
             c.close();
