@@ -64,8 +64,10 @@ and 5807 (HTTP API) to the USB camera at `172.29.0.1`. Raw-video forwarding
 is available starting with **diaglib 0.1.3**. Start and close the manager
 with the OpMode lifecycle as shown in [LimelightTest_diag.java](examples/LimelightTest_diag.java).
 
-DiagDashboard's `--record-limelight` option records port 5802 on the laptop,
-while its existing preview continues using 5800. Tunnels relay bytes on
+Recording the raw stream (port 5802) over Wi-Fi now lives in the
+30618-BIOBUZZ-QUAL2 repo: `tools/record_limelight.py` (see
+`tools/LIMELIGHT_RECORDING.md` there); a preview can keep using 5800 at the
+same time. DiagDashboard, which used to do this, is retired. Tunnels relay bytes on
 background threads; FFmpeg and recording storage run on the laptop. Two
 active streams consume additional USB/Wi-Fi bandwidth and Control Hub
 resources. Measure robot loop timing and result age on the physical robot.
@@ -104,8 +106,12 @@ camera recordings with the run. Keep it in the `metadata` group with
 Build and install the robot app, select the OpMode, and press INIT, then START.
 Connect the laptop to the robot Wi-Fi, open EclipseDashboard, and connect to
 the robot IP on TCP port **5599**. EclipseDashboard loads the schema information
-from the robot. If you use the Python DiagDashboard with `--schema`, supply a
-JSON copy of the YAML schema.
+from the robot.
+
+Laptop tools: **EclipseDashboard** is the dashboard, live (protocol 3, TCP 5599)
+and for match logs. **AdvantageScope** opens the `.wpilog` files and shows the
+robot live over [RLOG](#advantagescope-live-rlog). The Python DiagDashboard is
+retired (its repo is archived).
 
 ### RGB LED live tuning
 

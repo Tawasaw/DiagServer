@@ -1,9 +1,10 @@
 # DiagServer protocol, version 3
 
-The live link between a robot running diaglib and a laptop dashboard (EclipseDashboard, DiagDashboard,
-`nc`). The robot side is `com.eclipse30618.ftc.diaglib.live.LiveServer`; its data comes from the
-OpMode's `MatchLog` (`com.eclipse30618.ftc.diaglib.log`). Nothing is described in YAML: the channels and
-tunables are whatever the running OpMode declared in code.
+The live link between a robot running diaglib and a laptop dashboard (EclipseDashboard, or `nc` by hand;
+DiagDashboard is retired). AdvantageScope reads the match log files and connects live over RLOG (below).
+The robot side is `com.eclipse30618.ftc.diaglib.live.LiveServer`; its data comes from the OpMode's
+`MatchLog` (`com.eclipse30618.ftc.diaglib.log`). Nothing is described in YAML: the channels and tunables
+are whatever the running OpMode declared in code.
 
 AdvantageScope connects to a second server on the same robot, fed from the same log: see
 [AdvantageScope (RLOG)](#advantagescope-rlog).
