@@ -209,8 +209,9 @@ A change of a value (a tunable, the phase) does not change the revision: `TUNE` 
 | `tunables[].readonly` | `true` when `SET` would answer `ERR readonly` (grey the editor) |
 | `cameras` | Camera tunnels running on the robot (`LimelightTunnelManager`); connect to those ports on the robot's address |
 
-`/Events` is not a channel: events arrive as `EVENT`. The `/Metadata/*` and `/Logger/*` entries of the
-file are not channels either.
+`/Events` is not a channel: events arrive as `EVENT`. The `/Metadata/*`, `/Logger/*`, `/DriverStation/*`
+and `/SystemStats/*` entries of the file are not channels either (the phase and the run information cover
+them live).
 
 ## DATA
 

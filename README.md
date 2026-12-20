@@ -171,7 +171,8 @@ pose.setInches(x, y, headingRad);
 log.event("Support", "pose reset in the audience-wall corner");          // also copied to RobotLog
 ```
 
-- Files: `/sdcard/FIRST/diaglib/logs/yyyy_MM_dd__HH_mm_ss__<OpMode>.wpilog`. The header holds the run information as JSON (also under `/Metadata/*`). `/Robot/Phase` is INIT, RUN, STOP; `/Events` holds START, STOP and your events.
+- Files: `/sdcard/FIRST/diaglib/logs/yyyy_MM_dd__HH_mm_ss__<OpMode>.wpilog`. The header holds the run information as JSON (also under `/Metadata/*`, which AdvantageScope shows in its Metadata tab). `/Robot/Phase` is INIT, RUN, STOP; `/Events` holds START, STOP and your events (open it in AdvantageScope's Console tab).
+- AdvantageScope's own keys (AdvantageKit names), written by the log: `/DriverStation/Enabled` (false in INIT, true from RUN, false at STOP: AdvantageScope shades the enabled time on graphs), `/DriverStation/Autonomous` (true for an Autonomous OpMode, false for a TeleOp), `/DriverStation/AllianceStation` (Red 1–3 = 1–3, Blue 1–3 = 4–6, from `RunInfo`'s alliance: `RED` is Red 1, `Blue2` is Blue 2) and `/SystemStats/EpochTimeMicros` (wall-clock time at open, then once a second from the writer thread). The OpMode kind comes from the SDK's OpMode list (right under NextFTC too), else the class's `@Autonomous`/`@TeleOp`; set it yourself with `RunInfo.of(...).with(MatchLog.MODE, "AUTONOMOUS")` (or `"TELEOP"`). Without a kind or an alliance, that key is left out. These keys are not live channels.
 - At STOP: `/Logger/Values`, `/Logger/Dropped`, `/Logger/QueuePeak`, `/Logger/PushNs` and a STOP event with the tunables' final values.
 - Cost on a Control Hub: about 0.05 ms per loop for 30 values. Through a power cut it kept every sample; the CSV and text logs lost about 2.4 s.
 - A full ring drops values and counts them; the loop never waits. Logging never throws into robot code (check `log.error()`), except when one name is declared twice with different types.

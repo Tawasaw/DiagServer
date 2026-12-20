@@ -19,6 +19,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.DoubleConsumer;
 import java.util.function.DoubleSupplier;
+import org.firstinspires.ftc.robotcore.internal.opmode.OpModeMeta;
+import org.firstinspires.ftc.robotcore.internal.opmode.RegisteredOpModes;
 import org.firstinspires.ftc.robotcore.internal.system.AppUtil;
 
 /**
@@ -51,6 +53,14 @@ public final class MatchLog implements Closeable {
     public static final String POSE_TYPE = "struct:Pose2d";
     public static final double METERS_PER_INCH = 0.0254;
     public static final String PHASE = "/Robot/Phase", EVENTS = "/Events";
+    /**
+     * The AdvantageKit keys AdvantageScope reads (its {@code RobotState}): enabled time is shaded on graphs,
+     * the alliance colours the field, the epoch time gives wall-clock time. Written by the log itself.
+     */
+    public static final String ENABLED = "/DriverStation/Enabled", AUTONOMOUS = "/DriverStation/Autonomous",
+            ALLIANCE_STATION = "/DriverStation/AllianceStation", EPOCH_TIME = "/SystemStats/EpochTimeMicros";
+    /** The RunInfo key for the OpMode kind: {@code AUTONOMOUS} or {@code TELEOP} (detected when not given). */
+    public static final String MODE = "mode";
 
     private final LogRing ring;
     private final String opModeName;
@@ -60,6 +70,8 @@ public final class MatchLog implements Closeable {
     private final List<Tunable> tunables = new ArrayList<>();             // under byName
     private final int eventsId;
     private final Text phase;
+    private final int enabledId;
+    private boolean enabled;                                              // under this
     private volatile boolean tuningAllowed;
     private volatile boolean closed;
     private volatile Listener listener;
@@ -104,7 +116,7 @@ public final class MatchLog implements Closeable {
      */
     public static MatchLog open(OpMode opMode, RunInfo info) {
         OpModeManagerImpl manager = manager();
-        MatchLog log = open(defaultFolder(), opModeName(opMode, manager), info);
+        MatchLog log = open(defaultFolder(), opModeName(opMode, manager), info, mode(opMode, manager));
         log.attach(opMode, manager);
         return log;
     }
@@ -124,13 +136,21 @@ public final class MatchLog implements Closeable {
             // no SDK
         }
         if (active == null) return open(defaultFolder(), "OpMode", info);
-        MatchLog log = open(defaultFolder(), opModeName(active, manager), info);
+        MatchLog log = open(defaultFolder(), opModeName(active, manager), info, mode(active, manager));
         log.attach(active, manager);
         return log;
     }
 
-    /** Opens a log in {@code folder}; no OpMode hooks (for tests and non-OpMode code). Call {@link #close()}. */
+    /**
+     * Opens a log in {@code folder}; no OpMode hooks (for tests and non-OpMode code). Call {@link #close()}.
+     * {@code /DriverStation/Autonomous} is written only if {@code info} has {@link #MODE}.
+     */
     public static MatchLog open(File folder, String opModeName, RunInfo info) {
+        return open(folder, opModeName, info, null);
+    }
+
+    /** {@code detectedMode}: AUTONOMOUS, TELEOP or null; a {@link #MODE} in {@code info} wins. */
+    private static MatchLog open(File folder, String opModeName, RunInfo info, String detectedMode) {
         long t0 = System.nanoTime();
         Date now = new Date();
         if (!folder.isDirectory()) folder.mkdirs();
@@ -144,6 +164,7 @@ public final class MatchLog implements Closeable {
                 .with("opMode", opModeName)
                 .with("started", new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).format(now));
         if (info != null) for (Map.Entry<String, String> e : info.values().entrySet()) header.with(e.getKey(), e.getValue());
+        if (header.get(MODE) == null && detectedMode != null) header.with(MODE, detectedMode);
         MatchLog log = new MatchLog(new LogRing(file, header.toJson(), t0), opModeName, header);
         log.register();
         return log;
@@ -183,6 +204,41 @@ public final class MatchLog implements Closeable {
         eventsId = ring.start(EVENTS, WpiLogWriter.STRING, meta("", Policy.ON_CHANGE));
         phase = text(PHASE);
         phase.set("INIT");
+
+        // AdvantageKit's keys. Not channels (not in the live server's DESCRIBE): the log writes them itself.
+        enabledId = ring.start(ENABLED, WpiLogWriter.BOOLEAN, meta("", Policy.ON_CHANGE));
+        ring.putBoolean(enabledId, false, now);
+        Boolean auto = autonomous(header.get(MODE));
+        if (auto != null) ring.putBoolean(ring.start(AUTONOMOUS, WpiLogWriter.BOOLEAN, meta("", Policy.ON_CHANGE)), auto, now);
+        int station = allianceStation(header.get("alliance"));
+        if (station > 0) ring.putInt64(ring.start(ALLIANCE_STATION, WpiLogWriter.INT64, meta("", Policy.ON_CHANGE)), station, now);
+        int epoch = ring.start(EPOCH_TIME, WpiLogWriter.INT64, meta("us", Policy.maxHz(1)));
+        ring.putInt64(epoch, System.currentTimeMillis() * 1000L, now);
+        ring.epochEverySecond(epoch);                                    // then from the writer thread: no loop cost
+    }
+
+    private static final java.util.regex.Pattern ALLIANCE =
+            java.util.regex.Pattern.compile("(?i)\\s*(red|blue)[\\s_-]*([1-3])?\\s*");
+
+    /** True for AUTONOMOUS (or AUTO), false for TELEOP (or TELE), null for anything else. */
+    static Boolean autonomous(String mode) {
+        if (mode == null) return null;
+        String m = mode.trim().toUpperCase(Locale.ROOT);
+        if (m.equals("AUTONOMOUS") || m.equals("AUTO")) return Boolean.TRUE;
+        if (m.equals("TELEOP") || m.equals("TELE")) return Boolean.FALSE;
+        return null;
+    }
+
+    /**
+     * AdvantageScope's station number: Red 1–3 are 1–3, Blue 1–3 are 4–6. "RED" is Red 1 and "BLUE" Blue 1;
+     * "Red2", "blue 3", "RED_1" name a station. 0 when it isn't an alliance.
+     */
+    static int allianceStation(String alliance) {
+        if (alliance == null) return 0;
+        java.util.regex.Matcher m = ALLIANCE.matcher(alliance);
+        if (!m.matches()) return 0;
+        int n = m.group(2) == null ? 1 : Integer.parseInt(m.group(2));
+        return m.group(1).equalsIgnoreCase("red") ? n : n + 3;
     }
 
     // ---- Declaring channels ----------------------------------------------------------------------------
@@ -323,6 +379,8 @@ public final class MatchLog implements Closeable {
         String was = phase.get();
         phase.set(name);
         String now = phase.get();
+        if (now.equals("RUN")) enabled(true);
+        else if (now.equals("INIT") || now.equals("STOP")) enabled(false);
         Listener l = listener;
         if (l != null && !now.equals(was)) {
             try {
@@ -331,6 +389,13 @@ public final class MatchLog implements Closeable {
                 // a listener never breaks logging
             }
         }
+    }
+
+    /** {@code /DriverStation/Enabled}: true from RUN to STOP (other phases in between keep it). */
+    private synchronized void enabled(boolean on) {
+        if (on == enabled || closed) return;
+        enabled = on;
+        ring.putBoolean(enabledId, on, System.nanoTime());
     }
 
     /** {@code /Robot/Phase} now: INIT, RUN, STOP or a phase set with {@link #phase(String)}. */
@@ -515,6 +580,30 @@ public final class MatchLog implements Closeable {
             // fall through to the annotations
         }
         return nameFromAnnotations(opMode.getClass());
+    }
+
+    /**
+     * AUTONOMOUS or TELEOP for the OpMode, else null. The SDK's registered metadata for the running OpMode
+     * comes first (it is right even when NextFTC runs the code inside its own OpMode), then the class's
+     * {@code @Autonomous} / {@code @TeleOp}.
+     */
+    static String mode(OpMode opMode, OpModeManagerImpl manager) {
+        try {
+            if (manager != null && manager.getActiveOpMode() == opMode) {
+                OpModeMeta meta = RegisteredOpModes.getInstance().getOpModeMetadata(manager.getActiveOpModeName());
+                if (meta != null && meta.flavor == OpModeMeta.Flavor.AUTONOMOUS) return "AUTONOMOUS";
+                if (meta != null && meta.flavor == OpModeMeta.Flavor.TELEOP) return "TELEOP";
+            }
+        } catch (Throwable ignored) {
+            // no SDK registry: the annotations
+        }
+        return opMode == null ? null : modeFromAnnotations(opMode.getClass());
+    }
+
+    static String modeFromAnnotations(Class<?> c) {
+        if (c.getAnnotation(Autonomous.class) != null) return "AUTONOMOUS";
+        if (c.getAnnotation(TeleOp.class) != null) return "TELEOP";
+        return null;
     }
 
     /** The {@code @TeleOp} or {@code @Autonomous} name, else the class's simple name. */

@@ -51,6 +51,7 @@ final class LogRing {
     private volatile String error;
     private volatile long written;
     private volatile boolean robotLogWorks = true;
+    private volatile int epochId;                 // /SystemStats/EpochTimeMicros, written by the writer each second
 
     /** An entry to start, in id order; {@code schema} is set for struct schema entries. */
     private static final class Start {
@@ -151,7 +152,7 @@ final class LogRing {
         List<Start> newStarts = new ArrayList<>();
         try (FileOutputStream fos = new FileOutputStream(file)) {
             WpiLogWriter log = new WpiLogWriter(new BufferedOutputStream(fos, 1 << 16), header);
-            long lastFlush = System.nanoTime(), lastSync = lastFlush;
+            long lastFlush = System.nanoTime(), lastSync = lastFlush, lastEpoch = lastFlush;
             while (true) {
                 long end = published;            // read before draining starts: every id in [tail, end) is started
                 synchronized (lock) {
@@ -186,6 +187,12 @@ final class LogRing {
                 if (now - lastSync >= SYNC_NS) {
                     fos.getFD().sync();
                     lastSync = now;
+                }
+                int epoch = epochId;
+                if (epoch != 0 && epoch < wpi.length && wpi[epoch] != 0 && now - lastEpoch >= SYNC_NS && !closing) {
+                    // Wall-clock time once a second, straight from this thread: the loop never pays for it.
+                    log.appendInt64(wpi[epoch], System.currentTimeMillis() * 1000L, us(System.nanoTime()));
+                    lastEpoch = now;
                 }
             }
             log.flush();
@@ -274,6 +281,11 @@ final class LogRing {
     String error() { return error; }
 
     File file() { return file; }
+
+    /** Makes the writer add the wall-clock time (microseconds since 1970) to entry {@code id} once a second. */
+    void epochEverySecond(int id) {
+        epochId = id;
+    }
 
     /** Time zero of the file's timestamps ({@link System#nanoTime()}). */
     long t0Ns() { return t0Ns; }
