@@ -51,7 +51,7 @@ or atomic holders.
 ```text
 diaglib/   Android library published as com.eclipse30618.ftc:diaglib
            log/ is the WPILOG match log (MatchLog)
-           live/ is the live server, protocol 3 (LiveServer)
+           live/ is the live servers: protocol 3 (LiveServer) and AdvantageScope's RLOG (RlogServer)
 docs/      protocol.md: the live protocol, every message
 examples/  Copyable FTC OpMode examples
 ```
@@ -192,11 +192,30 @@ Download logs with `adb pull /sdcard/FIRST/diaglib/logs ./logs`, or over Wi-Fi w
 - **Tuning.** While the server is on, `SET name=value` changes a tunable within its limits; the setter runs on the server's thread, so make the tuned field `volatile`. The value and a `Tune:` event go into the match log, and every dashboard gets `TUNE name=value`. While it is off, tunables are read-only and there is no listener. The match log is written either way.
 - **Logs over Wi-Fi.** `LOGS` lists `/sdcard/FIRST/diaglib/logs`, `GETLOG name` sends one file (a log still recording is sent up to its current size), `DELLOG name` deletes a finished one. Names that could reach outside the folder are refused.
 - **Cameras.** A started `LimelightTunnelManager` is listed in `DESCRIBE` (`cameras`); the tunnels themselves are unchanged.
-- **From code**, if you need it: `LiveServer.enabled()`, `LiveServer.setEnabled(on)`, and `LiveServer.get().status()` (for example `on: TCP 5599, 1 client, showing Qual2 TeleOp`).
+- **From code**, if you need it: `LiveServer.enabled()`, `LiveServer.setEnabled(on)`, and `LiveServer.get().status()` (for example `on: TCP 5599, 1 client, showing Qual2 TeleOp`). The same switch runs the [RLOG server](#advantagescope-live-rlog) for AdvantageScope; both are fed from one hub (`LiveServers.get()`).
 
 Try it from a terminal on the robot's Wi-Fi: `nc 192.168.43.1 5599`, then type `HOWDY`, `SUB ALL rate=5`, `LOGS`.
 
 The protocol-2 classes (`DiagServer`, `SchemaDiagBus`, `MatchCsvBus`) still work for now and use the same port. Only one server can hold 5599: while the live server is enabled, a protocol-2 OpMode can't listen (it doesn't fail, it just has no clients), and if a protocol-2 OpMode holds the port first, the live server waits and retries every 2 s (its status says so). Disable DiagServer to use the protocol-2 lab OpModes.
+
+## AdvantageScope live (RLOG)
+
+The same switch starts a second server for [AdvantageScope](https://docs.advantagescope.org): its live source **RLOG Server**, the stream AdvantageKit robots send. AdvantageScope then shows the running OpMode's `MatchLog` live, with the same keys, types and clock as the downloaded file: graphs, poses on the field, `/Events` in the Console tab, `/Metadata/*`, and the enabled time shaded.
+
+1. Run **Enable DiagServer** once (it stays on, see above). Its telemetry shows `AdvantageScope (RLOG): on: TCP 5810, 0 clients`.
+2. Set AdvantageScope's RLOG port to **5810** (once per laptop). AdvantageScope's Preferences window has no field for it (its default is 5800, AdvantageKit's). Quit AdvantageScope and add `"rlogPort": 5810` (a number, not a string) to its `prefs.json`: macOS `~/Library/Application Support/AdvantageScope/prefs.json`, Windows `%APPDATA%\AdvantageScope\prefs.json`, Linux `~/.config/AdvantageScope/prefs.json`. The copy installed with WPILib may use an `AdvantageScope (WPILib)` folder instead.
+3. In AdvantageScope's Preferences, set **Robot Address** to `192.168.43.1` (a Control Hub on its own Wi-Fi).
+4. **File → Connect to Robot → RLOG Server**. AdvantageScope remembers the choice: after that **Connect to Robot → Default** (Ctrl/Cmd+K) is enough.
+
+What to expect:
+
+- **One view per OpMode.** A connection shows one log from its INIT. After STOP the finished run stays on screen (keepalives, no new values). At the next OpMode's INIT the robot closes the connection; AdvantageScope reconnects by itself within about a second and starts a fresh view at time 0, the new file's clock. Connecting between OpModes waits for the next INIT.
+- **Times are the file's**: seconds since the log opened, so the live view and the downloaded `.wpilog` line up.
+- **No cost in the loop**, as for protocol 3: the server's thread reads each channel's latest value 50 times a second and sends only what changed. Events are sent at their own time. A value set and reset between two samples is only in the file.
+- **What is sent**: every channel (poses as `struct:Pose2d` with their `/.schema/struct:*` schemas, as AdvantageKit sends them), tunables' values, `/Events`, `/Metadata/*`, `/DriverStation/Enabled`, `/DriverStation/Autonomous`, `/DriverStation/AllianceStation` and `/SystemStats/EpochTimeMicros` (once a second). Texts over 32767 bytes are cut (RLOG's limit). RLOG only sends: change tunables with a protocol-3 dashboard.
+- **Several laptops**: up to 8 at once. A slow one loses frames, then gets the whole current state again; the robot never waits. A client that sends nothing for 3 s is disconnected (AdvantageScope sends a heartbeat every half second, and reconnects when its link drops).
+- **Port**: TCP 5810 by default because Limelight uses 5800–5809 (diaglib's `LimelightTunnelManager` forwards 5800, 5801, 5802, 5805 and 5807), which also rules out AdvantageKit's 5800. To use another port, add `rlog.port=<port>` to `/sdcard/FIRST/diaglib/settings.properties` and restart the robot app, then set the same `rlogPort` in AdvantageScope. If the port is busy the server says so in its status and retries every 2 s; the protocol-3 server is not affected.
+- **From code**: `RlogServer.get().status()` (for example `on: TCP 5810, 1 client`).
 
 ## Match recording
 

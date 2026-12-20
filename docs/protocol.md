@@ -5,6 +5,9 @@ The live link between a robot running diaglib and a laptop dashboard (EclipseDas
 OpMode's `MatchLog` (`com.eclipse30618.ftc.diaglib.log`). Nothing is described in YAML: the channels and
 tunables are whatever the running OpMode declared in code.
 
+AdvantageScope connects to a second server on the same robot, fed from the same log: see
+[AdvantageScope (RLOG)](#advantagescope-rlog).
+
 Protocol version 2 (the YAML-schema `DiagServer`, `SchemaDiagBus`) is documented in the README's
 "Dashboard discovery" section and stays until diaglib 1.0.0 removes it. A client tells the two apart by
 `protocol_version` in the reply to `HOWDY`.
@@ -22,6 +25,7 @@ Protocol version 2 (the YAML-schema `DiagServer`, `SchemaDiagBus`) is documented
 9. [Slow clients](#slow-clients)
 10. [Examples](#examples)
 11. [Changes from version 2](#changes-from-version-2)
+12. [AdvantageScope (RLOG)](#advantagescope-rlog)
 
 ## Connection
 
@@ -86,8 +90,8 @@ SUB NONE
 
 - `rate=N` is DATA lines per second, a whole number ≥ 1 (at most 9 digits). It is optional (default
   **20**) and must be the last word. Rates above `max_rate_hz` (from `DESCRIBE`, 100 by default) are
-  lowered to it. The first `DATA` comes on the server's next tick (every 5 ms while a client is connected,
-  50 ms while none is), then one every `1/N` s.
+  lowered to it. The first `DATA` comes on the server's next tick (every 5 ms while a client of either
+  server is connected, 50 ms while none is), then one every `1/N` s.
 - `ALL` and `NONE` are case-insensitive; `*` means `ALL`.
 - Names are separated by commas; spaces around a name are ignored. A name that isn't in the current log
   (yet) is allowed: its column is empty. A name can't contain a comma (use `SUB ALL` for such channels).
@@ -378,3 +382,21 @@ From a terminal: `nc 192.168.43.1 5599`, then type `HOWDY`.
 | `SET` → `OK` / `ERR invalid` / `ERR no-config` / `ERR bad-format` | `OK` / `ERR unknown` / `ERR invalid` / `ERR range` / `ERR readonly`; accepted values are logged |
 | Unknown `SUB` names were left out of `DATA` | They are kept as empty columns |
 | — | `EVENT`, `TUNE`, `RUN`, `DROPPED` pushes; `LOGS`, `GETLOG`, `DELLOG`, `PING` |
+
+## AdvantageScope (RLOG)
+
+`com.eclipse30618.ftc.diaglib.live.RlogServer` sends the same attached log to AdvantageScope's live source
+"RLOG Server" on **TCP 5810** (`rlog.port` in `settings.properties`; AdvantageScope's `rlogPort` must
+match). It is not protocol 3: it is AdvantageKit's RLOG, revision 2, unchanged, so this document does not
+describe its bytes. The references are AdvantageKit's `RLOG-SPEC.md` and `RLOGServer`/`RLOGEncoder`, and
+AdvantageScope's `RLOGServerSource.ts`/`RLOGDecoder.ts`; `RlogEncoder` and the README's "AdvantageScope live
+(RLOG)" section give the details. In short:
+
+- Frames of a 4-byte big-endian length and that many bytes; an empty frame is a keepalive. The client sends
+  a 4-byte heartbeat every 500 ms and is disconnected after 3 s without one.
+- The first frame is the revision (2), a timestamp, every key (ID, name, WPILOG type) and every current value;
+  then one frame of changes per cycle (50 Hz), and each event as its own cycle at its own time.
+- Keys, types and times are the WPILOG file's (times in seconds since the log opened).
+- It shares the hub, the switch ("Enable DiagServer") and the no-loop-cost rule with protocol 3, and only
+  sends: tunables are changed with `SET` here.
+- A connection shows one log; at the next log the robot closes it and AdvantageScope reconnects.
