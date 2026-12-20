@@ -15,6 +15,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.DoubleConsumer;
 import java.util.function.DoubleSupplier;
 import org.firstinspires.ftc.robotcore.internal.system.AppUtil;
@@ -52,6 +54,7 @@ public final class MatchLog implements Closeable {
 
     private final LogRing ring;
     private final String opModeName;
+    private final RunInfo info;
     private final Map<String, Channel> byName = new LinkedHashMap<>();   // under itself
     private volatile List<Channel> channels = Collections.emptyList();   // copy-on-write for the live server
     private final List<Tunable> tunables = new ArrayList<>();             // under byName
@@ -59,10 +62,39 @@ public final class MatchLog implements Closeable {
     private final Text phase;
     private volatile boolean tuningAllowed;
     private volatile boolean closed;
+    private volatile Listener listener;
     private boolean poseSchemaWritten;                                    // under byName
     private long events;                                                  // under byName
     @SuppressWarnings("unused") // held strongly: the SDK keeps listeners in a WeakReferenceSet
     private OpModeManagerNotifier.Notifications hooks;
+
+    private static volatile MatchLog current;                             // the most recently opened, while open
+    private static volatile Watcher watcher;
+    private static final Set<File> recording = Collections.newSetFromMap(new ConcurrentHashMap<File, Boolean>());
+
+    // ---- Live hooks (the live server) ------------------------------------------------------------------
+
+    /**
+     * Told what happens in one log, on the thread that made it happen (usually the robot loop). Each call must
+     * return at once and never block or wait on I/O: hand the work to another thread. Exceptions are caught.
+     */
+    public interface Listener {
+        /** An event was logged on {@code /Events}; {@code micros} is on the log's clock (see {@link #micros}). */
+        void onEvent(MatchLog log, long micros, String text);
+
+        /** A tunable's value changed and was logged (an accepted {@link Tunable#apply} or a {@link Tunable#sync}). */
+        void onTune(MatchLog log, Tunable tunable, double value);
+
+        /** {@code /Robot/Phase} changed. */
+        void onPhase(MatchLog log, String phase);
+    }
+
+    /** Told when a log opens (it becomes {@link #current()}) and when it closes. Same rules as {@link Listener}. */
+    public interface Watcher {
+        void attached(MatchLog log);
+
+        void detached(MatchLog log);
+    }
 
     // ---- Opening ---------------------------------------------------------------------------------------
 
@@ -105,14 +137,28 @@ public final class MatchLog implements Closeable {
         String stamp = new SimpleDateFormat("yyyy_MM_dd__HH_mm_ss", Locale.US).format(now);
         String base = stamp + "__" + safeFileName(opModeName);
         File file = new File(folder, base + ".wpilog");
-        for (int n = 2; file.exists(); n++) file = new File(folder, base + "_" + n + ".wpilog");
+        for (int n = 2; !claim(file); n++) file = new File(folder, base + "_" + n + ".wpilog");
 
         RunInfo header = RunInfo.empty()
                 .with("diaglib", VERSION)
                 .with("opMode", opModeName)
                 .with("started", new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).format(now));
         if (info != null) for (Map.Entry<String, String> e : info.values().entrySet()) header.with(e.getKey(), e.getValue());
-        return new MatchLog(new LogRing(file, header.toJson(), t0), opModeName, header);
+        MatchLog log = new MatchLog(new LogRing(file, header.toJson(), t0), opModeName, header);
+        log.register();
+        return log;
+    }
+
+    /**
+     * Creates {@code f} if no file has that name, atomically: the writer thread opens it later, so two logs
+     * opened in the same second must not both pick it. If storage fails, the writer reports it ({@link #error()}).
+     */
+    private static boolean claim(File f) {
+        try {
+            return f.createNewFile();
+        } catch (java.io.IOException | SecurityException e) {
+            return !f.exists();
+        }
     }
 
     /** {@code /sdcard/FIRST/diaglib/logs} on the robot; a temporary folder elsewhere. */
@@ -128,6 +174,7 @@ public final class MatchLog implements Closeable {
     private MatchLog(LogRing ring, String opModeName, RunInfo header) {
         this.ring = ring;
         this.opModeName = opModeName;
+        this.info = header;
         long now = System.nanoTime();
         for (Map.Entry<String, String> e : header.values().entrySet()) {
             int id = ring.start("/Metadata/" + e.getKey(), WpiLogWriter.STRING, "");
@@ -259,12 +306,37 @@ public final class MatchLog implements Closeable {
         synchronized (byName) {
             events++;
         }
-        ring.putEvent(eventsId, text, System.nanoTime());
+        long now = System.nanoTime();
+        ring.putEvent(eventsId, text, now);
+        Listener l = listener;
+        if (l != null) {
+            try {
+                l.onEvent(this, micros(now), text);
+            } catch (Throwable ignored) {
+                // a listener never breaks logging
+            }
+        }
     }
 
     /** Sets {@code /Robot/Phase} (INIT and RUN are set for you when opened with an OpMode; STOP at close). */
     public void phase(String name) {
+        String was = phase.get();
         phase.set(name);
+        String now = phase.get();
+        Listener l = listener;
+        if (l != null && !now.equals(was)) {
+            try {
+                l.onPhase(this, now);
+            } catch (Throwable ignored) {
+                // a listener never breaks logging
+            }
+        }
+    }
+
+    /** {@code /Robot/Phase} now: INIT, RUN, STOP or a phase set with {@link #phase(String)}. */
+    public String phaseName() {
+        String p = phase.get();
+        return p == null ? "" : p;
     }
 
     /** Whether {@link Tunable#apply} may change values. Off by default; the live server turns it on. */
@@ -274,6 +346,74 @@ public final class MatchLog implements Closeable {
 
     public boolean tuningAllowed() {
         return tuningAllowed;
+    }
+
+    /**
+     * Sets (or with null removes) this log's {@link Listener}. The live server sets it while it runs; one
+     * listener per log.
+     */
+    public void listen(Listener l) {
+        listener = l;
+    }
+
+    /** The log open most recently, or null once it has closed. The live server shows this one. */
+    public static MatchLog current() {
+        return current;
+    }
+
+    /**
+     * Sets (or with null removes) the one {@link Watcher} told about every log that opens and closes. The
+     * live server sets it while it runs. It is not told about a log already open: check {@link #current()}.
+     */
+    public static void watch(Watcher w) {
+        watcher = w;
+    }
+
+    /** Whether some open log is still writing {@code file}. */
+    public static boolean isRecording(File file) {
+        return file != null && recording.contains(file.getAbsoluteFile());
+    }
+
+    /** {@link System#nanoTime()} when the log opened: time zero of the file's timestamps. */
+    public long startNanos() {
+        return ring.t0Ns();
+    }
+
+    /** A {@link System#nanoTime()} on the file's clock: microseconds since the log opened (never negative). */
+    public long micros(long nanoTime) {
+        return Math.max(0, (nanoTime - ring.t0Ns()) / 1000);
+    }
+
+    /** The run information in the file header (opMode, started, diaglib, alliance, build, ...); a copy. */
+    public RunInfo info() {
+        RunInfo copy = RunInfo.empty();
+        for (Map.Entry<String, String> e : info.values().entrySet()) copy.with(e.getKey(), e.getValue());
+        return copy;
+    }
+
+    private void register() {
+        recording.add(file().getAbsoluteFile());
+        current = this;
+        Watcher w = watcher;
+        if (w != null) {
+            try {
+                w.attached(this);
+            } catch (Throwable ignored) {
+                // a watcher never breaks logging
+            }
+        }
+    }
+
+    private void unregister() {
+        if (current == this) current = null;
+        Watcher w = watcher;
+        if (w != null) {
+            try {
+                w.detached(this);
+            } catch (Throwable ignored) {
+                // a watcher never breaks logging
+            }
+        }
     }
 
     // ---- Status ----------------------------------------------------------------------------------------
@@ -308,7 +448,7 @@ public final class MatchLog implements Closeable {
     @Override public void close() {
         synchronized (this) {
             if (closed) return;
-            phase.set("STOP");
+            phase("STOP");
             long values = ring.pushed(), dropped = ring.dropped(), peak = ring.peakDepth();
             double costNs = ring.pushCostNs();
             long now = System.nanoTime();
@@ -323,7 +463,10 @@ public final class MatchLog implements Closeable {
             event("STOP", summary.toString());
             closed = true;
         }
+        unregister();
+        listener = null;
         ring.close();
+        recording.remove(file().getAbsoluteFile());
     }
 
     // ---- OpMode hooks ----------------------------------------------------------------------------------
@@ -346,7 +489,7 @@ public final class MatchLog implements Closeable {
 
             @Override public void onOpModePreStart(OpMode op) {
                 if (op == opMode && !closed) {
-                    phase.set("RUN");
+                    phase("RUN");
                     event("START", "");
                 }
             }
@@ -396,7 +539,7 @@ public final class MatchLog implements Closeable {
         final int id;
         final String name, type, unit;
         final Policy policy;
-        private boolean written;
+        boolean written;
         private long lastWriteNs;
 
         Channel(MatchLog log, String name, String type, String unit, Policy policy) {
@@ -583,7 +726,7 @@ public final class MatchLog implements Closeable {
 
         /** Changes the value if tuning is allowed and it is within limits; logs it and a Tune event. */
         public Result apply(double v) {
-            if (!log.tuningAllowed) return Result.READONLY;
+            if (!log.tuningAllowed || log.closed) return Result.READONLY;
             if (Double.isNaN(v) || v < min || v > max) return Result.OUT_OF_RANGE;
             double was = get();
             setter.accept(v);
@@ -599,10 +742,19 @@ public final class MatchLog implements Closeable {
 
         synchronized void record(double v) {
             long bits = Double.doubleToLongBits(v);
+            boolean first = !written;
             long now = dueAt(bits != lastBits);
             if (now < 0) return;
             lastBits = bits;
             log.ring.putDouble(id, v, now);
+            Listener l = log.listener;
+            if (l != null && !first) {
+                try {
+                    l.onTune(log, this, v);
+                } catch (Throwable ignored) {
+                    // a listener never breaks logging
+                }
+            }
         }
 
         private long lastBits;

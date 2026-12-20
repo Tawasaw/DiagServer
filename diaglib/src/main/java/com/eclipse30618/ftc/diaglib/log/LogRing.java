@@ -274,4 +274,7 @@ final class LogRing {
     String error() { return error; }
 
     File file() { return file; }
+
+    /** Time zero of the file's timestamps ({@link System#nanoTime()}). */
+    long t0Ns() { return t0Ns; }
 }

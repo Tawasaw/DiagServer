@@ -12,11 +12,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Reads a WPILOG for tests, written from the spec (wpiutil datalog.adoc), independent of the writer. */
-final class WpiLogTestReader {
-    static final class Entry {
-        final int id;
-        final String name, type, metadata;
+/** Reads a WPILOG for tests, written from the spec (wpiutil datalog.adoc), independent of the writer. Public for the live tests. */
+public final class WpiLogTestReader {
+    public static final class Entry {
+        public final int id;
+        public final String name, type, metadata;
         boolean finished;
 
         Entry(int id, String name, String type, String metadata) {
@@ -27,10 +27,10 @@ final class WpiLogTestReader {
         }
     }
 
-    static final class Record {
-        final Entry entry;
-        final long time;
-        final byte[] payload;
+    public static final class Record {
+        public final Entry entry;
+        public final long time;
+        public final byte[] payload;
 
         Record(Entry entry, long time, byte[] payload) {
             this.entry = entry;
@@ -39,24 +39,24 @@ final class WpiLogTestReader {
         }
 
         ByteBuffer le() { return ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN); }
-        double asDouble() { return le().getDouble(); }
-        double asDouble(int index) { return le().getDouble(8 * index); }
-        long asLong() { return le().getLong(); }
-        boolean asBoolean() { return payload[0] != 0; }
-        String asString() { return new String(payload, StandardCharsets.UTF_8); }
+        public double asDouble() { return le().getDouble(); }
+        public double asDouble(int index) { return le().getDouble(8 * index); }
+        public long asLong() { return le().getLong(); }
+        public boolean asBoolean() { return payload[0] != 0; }
+        public String asString() { return new String(payload, StandardCharsets.UTF_8); }
     }
 
-    int version;
-    String header;
-    boolean truncated;
-    final Map<String, Entry> entries = new LinkedHashMap<>();
-    final List<Record> records = new ArrayList<>();
+    public int version;
+    public String header;
+    public boolean truncated;
+    public final Map<String, Entry> entries = new LinkedHashMap<>();
+    public final List<Record> records = new ArrayList<>();
 
-    WpiLogTestReader(Path path) throws java.io.IOException {
+    public WpiLogTestReader(Path path) throws java.io.IOException {
         this(Files.readAllBytes(path));
     }
 
-    WpiLogTestReader(byte[] d) {
+    public WpiLogTestReader(byte[] d) {
         ByteBuffer b = ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN);
         if (!new String(d, 0, 6, StandardCharsets.US_ASCII).equals("WPILOG")) throw new IllegalStateException("not WPILOG");
         version = b.getShort(6) & 0xffff;
@@ -105,13 +105,13 @@ final class WpiLogTestReader {
         return v;
     }
 
-    List<Record> named(String name) {
+    public List<Record> named(String name) {
         List<Record> out = new ArrayList<>();
         for (Record r : records) if (r.entry.name.equals(name)) out.add(r);
         return out;
     }
 
-    Record only(String name) {
+    public Record only(String name) {
         List<Record> r = named(name);
         if (r.size() != 1) throw new AssertionError(name + ": " + r.size() + " records");
         return r.get(0);

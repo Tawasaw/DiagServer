@@ -51,6 +51,8 @@ or atomic holders.
 ```text
 diaglib/   Android library published as com.eclipse30618.ftc:diaglib
            log/ is the WPILOG match log (MatchLog)
+           live/ is the live server, protocol 3 (LiveServer)
+docs/      protocol.md: the live protocol, every message
 examples/  Copyable FTC OpMode examples
 ```
 
@@ -136,6 +138,9 @@ offsets appear when the camera reports a fresh, valid target.
 
 ## Dashboard discovery
 
+This section is protocol version 2 (`DiagServer`, `SchemaDiagBus`); see
+[Live server (protocol 3)](#live-server-protocol-3) for the new one.
+
 Send `HOWDY` before subscribing. The reply is one `DESCRIBE ` line containing
 JSON with protocol_version 2, max_rate_hz, fields in SUB ALL order, graphs,
 registered controls, and cameras. Graph titles come from existing groups.
@@ -170,10 +175,27 @@ log.event("Support", "pose reset in the audience-wall corner");          // also
 - At STOP: `/Logger/Values`, `/Logger/Dropped`, `/Logger/QueuePeak`, `/Logger/PushNs` and a STOP event with the tunables' final values.
 - Cost on a Control Hub: about 0.05 ms per loop for 30 values. Through a power cut it kept every sample; the CSV and text logs lost about 2.4 s.
 - A full ring drops values and counts them; the loop never waits. Logging never throws into robot code (check `log.error()`), except when one name is declared twice with different types.
-- Tunables are logged with every change. They can be changed only when `allowTuning(true)` is on (the live server will turn it on).
+- Tunables are logged with every change. They can be changed only when `allowTuning(true)` is on: the live server turns it on for the log it shows while it is enabled, and off otherwise.
 - The writer's output is byte-for-byte identical to NextFTC's `WPILogWriter`. `diaglib/src/test/resources/golden/all-types.wpilog` is the reference file for readers. To regenerate it after an intended format change, run the tests with `-Ddiaglib.writeGolden=<folder>`.
 
-Download logs with `adb pull /sdcard/FIRST/diaglib/logs ./logs`. Download over the DiagServer protocol is planned (protocol version 3).
+Download logs with `adb pull /sdcard/FIRST/diaglib/logs ./logs`, or over Wi-Fi with the live server's `LOGS` and `GETLOG` (below).
+
+## Live server (protocol 3)
+
+`com.eclipse30618.ftc.diaglib.live.LiveServer` shows the running OpMode's `MatchLog` to dashboards on TCP **5599**: its channels and their latest values, its events, and its tunables, which dashboards can change. It also lists and sends the robot's match logs. The full protocol, every message and error, is in [docs/protocol.md](docs/protocol.md).
+
+- **Nothing to add to TeamCode.** diaglib adds two OpModes to the TeleOp list, group `diaglib`: **Enable DiagServer** and **Disable DiagServer**. Select one and press INIT; telemetry shows the server's status. The choice is saved in `/sdcard/FIRST/diaglib/settings.properties` and applies again after a restart. **It is off until you enable it**: run Disable DiagServer before competition.
+- **One server for the whole app.** Each OpMode's `MatchLog.open(...)` attaches its log while it is open (INIT to STOP), and the dashboard gets a new `DESCRIBE` with a higher `revision`. Between OpModes the server describes "no run" and keeps its clients and their subscriptions.
+- **No YAML.** The channel list, units, groups (the first part of a name: `/Turret/AngleDeg` is in `Turret`) and tunables come from what the OpMode declared.
+- **No cost in the loop.** The server's own low-priority thread reads each channel's latest value at the rate a client asked for (at most 100 per second). The OpMode only hands events, tune changes and phase changes to a bounded lock-free queue; a slow client loses `DATA` and `EVENT` lines (it is told how many with `DROPPED n`), never the robot.
+- **Tuning.** While the server is on, `SET name=value` changes a tunable within its limits; the setter runs on the server's thread, so make the tuned field `volatile`. The value and a `Tune:` event go into the match log, and every dashboard gets `TUNE name=value`. While it is off, tunables are read-only and there is no listener. The match log is written either way.
+- **Logs over Wi-Fi.** `LOGS` lists `/sdcard/FIRST/diaglib/logs`, `GETLOG name` sends one file (a log still recording is sent up to its current size), `DELLOG name` deletes a finished one. Names that could reach outside the folder are refused.
+- **Cameras.** A started `LimelightTunnelManager` is listed in `DESCRIBE` (`cameras`); the tunnels themselves are unchanged.
+- **From code**, if you need it: `LiveServer.enabled()`, `LiveServer.setEnabled(on)`, and `LiveServer.get().status()` (for example `on: TCP 5599, 1 client, showing Qual2 TeleOp`).
+
+Try it from a terminal on the robot's Wi-Fi: `nc 192.168.43.1 5599`, then type `HOWDY`, `SUB ALL rate=5`, `LOGS`.
+
+The protocol-2 classes (`DiagServer`, `SchemaDiagBus`, `MatchCsvBus`) still work for now and use the same port. Only one server can hold 5599: while the live server is enabled, a protocol-2 OpMode can't listen (it doesn't fail, it just has no clients), and if a protocol-2 OpMode holds the port first, the live server waits and retries every 2 s (its status says so). Disable DiagServer to use the protocol-2 lab OpModes.
 
 ## Match recording
 

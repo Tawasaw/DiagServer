@@ -64,6 +64,8 @@ public final class LimelightTunnelManager implements AutoCloseable {
             apiTunnel.start();
         } catch (Exception ignored) {
         }
+        // Listed in the live server's (protocol 3) DESCRIBE while running.
+        com.eclipse30618.ftc.diaglib.live.LiveCameras.add(this, "limelight", DATA_PORT, RAW_MJPEG_PORT);
     }
 
     /**
@@ -71,6 +73,7 @@ public final class LimelightTunnelManager implements AutoCloseable {
      */
     @Override
     public void close() {
+        com.eclipse30618.ftc.diaglib.live.LiveCameras.remove(this);
         mjpegTunnel.close();
         dataTunnel.close();
         rawMjpegTunnel.close();

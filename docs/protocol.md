@@ -1,0 +1,379 @@
+# DiagServer protocol, version 3
+
+The live link between a robot running diaglib and a laptop dashboard (EclipseDashboard, DiagDashboard,
+`nc`). The robot side is `com.eclipse30618.ftc.diaglib.live.LiveServer`; its data comes from the
+OpMode's `MatchLog` (`com.eclipse30618.ftc.diaglib.log`). Nothing is described in YAML: the channels and
+tunables are whatever the running OpMode declared in code.
+
+Protocol version 2 (the YAML-schema `DiagServer`, `SchemaDiagBus`) is documented in the README's
+"Dashboard discovery" section and stays until diaglib 1.0.0 removes it. A client tells the two apart by
+`protocol_version` in the reply to `HOWDY`.
+
+## Contents
+
+1. [Connection](#connection)
+2. [Framing](#framing)
+3. [Client to robot](#client-to-robot)
+4. [Robot to client](#robot-to-client)
+5. [DESCRIBE](#describe)
+6. [DATA](#data)
+7. [Errors](#errors)
+8. [Logs over the link](#logs-over-the-link)
+9. [Slow clients](#slow-clients)
+10. [Examples](#examples)
+11. [Changes from version 2](#changes-from-version-2)
+
+## Connection
+
+- **TCP port 5599** on the robot (a Control Hub's Wi-Fi address is normally `192.168.43.1`).
+- **One server per robot app**, not per OpMode. It runs from app start while it is enabled, and every
+  OpMode's `MatchLog` attaches to it while that log is open (INIT to STOP). Between OpModes the server
+  keeps running and describes "no run".
+- **Enabled with the "Enable DiagServer" OpMode and disabled with "Disable DiagServer"** (TeleOp list,
+  group `diaglib`; pressing INIT is enough). The choice is saved in `/sdcard/FIRST/diaglib/settings.properties`
+  and survives restarts. **The default is off**; keep it off for competition. The match log file is
+  written either way.
+- While the server is off there is no listener and every tunable is read-only.
+- At most **8 clients** at once. A ninth gets `ERR busy too many clients` and is disconnected.
+- The robot never disconnects a client except: too many clients, a client that stops reading replies
+  (see [Slow clients](#slow-clients)), a file that cannot be read in the middle of `LOGDATA`, or the server
+  being disabled. Clients may disconnect at any time.
+- If port 5599 is in use (a protocol-2 lab OpMode holds it), the server logs it, reports it in its status
+  and tries again every 2 s. It never throws into robot code.
+
+## Framing
+
+- Both directions are **UTF-8 text lines ending in LF** (`\n`). The robot sends LF only; it accepts CRLF
+  from clients (a trailing CR is removed).
+- **One exception:** after a `LOGDATA <name> <size>` line the robot sends exactly `<size>` raw bytes, then
+  line framing resumes. Nothing else is sent inside those bytes.
+- A client line may be at most **4096 bytes** (not counting the LF). A longer line is discarded and answered
+  with `ERR invalid line too long`.
+- A command is its first word, **case-insensitive** (`howdy` works). Arguments are case-sensitive.
+  Spaces and tabs (only those) around a line and around each argument are ignored; empty lines are
+  ignored and get no reply. Bytes that aren't valid UTF-8 are read as U+FFFD.
+- **Every other client line gets exactly one reply, in order:** `DESCRIBE`, `OK`, `ERR`, `LOGLIST`, `LOGDATA`
+  or `PONG`. Robot pushes (`DATA`, `EVENT`, `TUNE`, `RUN`, `DESCRIBE`, `DROPPED`) can arrive between any two
+  lines, never inside a `LOGDATA` payload.
+- `DESCRIBE` is both the reply to `HOWDY` and a push. Treat it as state, not as a counted reply: keep the
+  latest one. Revisions only increase on one connection.
+- JSON is one line (no raw newlines), objects use the key order shown here, and strings are escaped
+  (`\"`, `\\`, `\n`, `\r`, `\t`, other characters below U+0020 as `\u00XX`). Numbers that JSON can't hold
+  (NaN, infinities) are `null`. Clients must ignore keys they don't know.
+
+## Client to robot
+
+| Command | Reply | Notes |
+| --- | --- | --- |
+| `HOWDY` | `DESCRIBE {json}` | Also starts the pushes (`EVENT`, `TUNE`, `RUN`, `DESCRIBE`) to this client. Send it first. |
+| `SUB ALL [rate=N]` | `OK` | `DATA` with every channel, in `DESCRIBE` order. |
+| `SUB name1,name2,... [rate=N]` | `OK` | `DATA` with these channels, in this order. |
+| `SUB NONE` | `OK` | Stops `DATA`. |
+| `SET name=value` | `OK`, or `ERR unknown`, `ERR invalid`, `ERR range`, `ERR readonly` | Changes a tunable. |
+| `LOGS` | `LOGLIST [json]` | The robot's match logs. |
+| `GETLOG name` | `LOGDATA name size` + `size` bytes, or `ERR invalid`, `ERR unknown`, `ERR io` | Downloads one log. |
+| `DELLOG name` | `OK`, or `ERR invalid`, `ERR unknown`, `ERR busy`, `ERR io` | Deletes one finished log. |
+| `PING [text]` | `PONG [text]` | Echoes the text (link check, round-trip time). |
+| anything else | `ERR unknown <COMMAND>` | Includes the removed `HELLO`, `FIELDS` and `LISTCFG`. |
+
+### SUB
+
+```text
+SUB ALL rate=50
+SUB /Turret/AngleDeg,/Shot/RpmActual rate=20
+SUB NONE
+```
+
+- `rate=N` is DATA lines per second, a whole number ≥ 1 (at most 9 digits). It is optional (default
+  **20**) and must be the last word. Rates above `max_rate_hz` (from `DESCRIBE`, 100 by default) are
+  lowered to it. The first `DATA` comes on the server's next tick (within about 5 ms), then one every
+  `1/N` s.
+- `ALL` and `NONE` are case-insensitive; `*` means `ALL`.
+- Names are separated by commas; spaces around a name are ignored. A name that isn't in the current log
+  (yet) is allowed: its column is empty. A name can't contain a comma (use `SUB ALL` for such channels).
+- A subscription lasts until the next `SUB` or the end of the connection, **across OpModes**: `SUB ALL`
+  follows each new `DESCRIBE`, and a name list is matched again against each new log.
+- Errors: `ERR invalid` for a missing list, an empty name, a `rate=` that isn't the last word, or a bad
+  `rate` (`rate=0`, `rate=abc`, `rate=2.5`, `rate=-1`).
+- No `DATA` is sent while no log is attached (`"run": null`).
+
+### SET
+
+```text
+SET /Shooter/P=0.012
+```
+
+- The name is everything before the first `=` and the value everything after it, both trimmed.
+- The value must be a plain decimal number: optional sign, digits with an optional point, optional
+  exponent (`-1.5`, `.5`, `2e-3`). Not `NaN`, `Infinity`, hex, or a suffix like `1f`.
+- Checked in this order:
+
+| Reply | When |
+| --- | --- |
+| `ERR invalid` | No `=`, an empty name, or a value that isn't a plain decimal number |
+| `ERR unknown` | No tunable of that name in the current `DESCRIBE` (including when no log is attached) |
+| `ERR readonly` | Tuning is off (the log is closed, or the server is being turned off) |
+| `ERR range` | Outside the tunable's `[min, max]` (inclusive) |
+| `OK` | Applied |
+
+- An accepted value goes through `MatchLog.Tunable.apply`: the OpMode's setter runs (on the server's
+  thread, so tuned fields should be `volatile`), the value is written to the log, and the log gets a
+  `Tune: <name> = <value> (was <old>)` event. Every client that sent `HOWDY`, including this one, then gets
+  `TUNE <name>=<value>` and that `EVENT`, after this `OK`.
+
+## Robot to client
+
+| Line | When |
+| --- | --- |
+| `DESCRIBE {json}` | Reply to `HOWDY`, and pushed whenever the description changes (new `revision`) |
+| `DATA t,v1,v2,...` | At the subscribed rate, see [DATA](#data) |
+| `EVENT t text` | Something the OpMode logged on `/Events` (`log.event(tag, message)`, START, STOP, Tune) |
+| `TUNE name=value` | A tunable's value changed (a `SET` from any client, or the robot code itself via `Tunable.sync()`) |
+| `RUN {"opMode":"...","phase":"..."}` | `/Robot/Phase` changed: `RUN` at START, `STOP` at the end, or a phase the code set with `log.phase(...)` |
+| `DROPPED n` | This client missed `n` `DATA`/`EVENT` lines because it fell behind |
+| `OK`, `ERR code text`, `LOGLIST`, `LOGDATA`, `PONG` | Replies |
+
+- `EVENT`: `t` is the event's time in **microseconds since the log opened** (the WPILOG file's clock).
+  `text` is `tag: message`, or just `tag` when the message is empty, exactly as on `/Events`, except that CR
+  and LF become spaces.
+- `TUNE`: the value is formatted like a DATA double (Java `Double.toString`: `0.012`, `1.0E-4`).
+- `RUN`: JSON with `opMode` and `phase`. The phase at the moment of a `DESCRIBE` is in its `run.phase`.
+- Pushes go only to clients that have sent `HOWDY`, except `DATA` (after `SUB`) and `DROPPED`.
+
+### When DESCRIBE is pushed
+
+The description has a `revision` that goes up by one whenever any of these change:
+
+- a log attaches (`MatchLog.open`) or detaches (`close()`, normally after STOP);
+- the attached log declares channels or tunables (batched: pushed once the list has been unchanged for
+  100 ms, at most 500 ms after the first change, so declaring 40 channels in INIT is one push);
+- tuning is turned on or off;
+- a camera tunnel starts or stops.
+
+A change of a value (a tunable, the phase) does not change the revision: `TUNE` and `RUN` carry those.
+
+## DESCRIBE
+
+```json
+{
+  "protocol_version": 3,
+  "diaglib": "1.0.0-dev",
+  "revision": 7,
+  "max_rate_hz": 100,
+  "run": {
+    "opMode": "Qual2 TeleOp",
+    "alliance": "RED",
+    "build": "b42",
+    "phase": "INIT",
+    "started": "2026-12-20T14:03:11.250-0800",
+    "file": "2026_12_20__14_03_11__Qual2_TeleOp.wpilog"
+  },
+  "channels": [
+    {"name": "/Robot/Phase", "type": "string", "unit": "", "group": "Robot", "policy": "on change"},
+    {"name": "/Turret/AngleDeg", "type": "double", "unit": "deg", "group": "Turret", "policy": "every loop"},
+    {"name": "/Shot/Ready", "type": "boolean", "unit": "", "group": "Shot", "policy": "on change"},
+    {"name": "/Odometry/Robot", "type": "struct:Pose2d", "unit": "m", "group": "Odometry", "policy": "every loop"},
+    {"name": "/Shooter/P", "type": "double", "unit": "", "group": "Shooter", "policy": "on change"}
+  ],
+  "tunables": [
+    {"name": "/Shooter/P", "type": "double", "unit": "", "min": 0, "max": 1, "value": 0.012, "readonly": false}
+  ],
+  "cameras": [
+    {"kind": "limelight", "preview_port": 5800, "record_port": 5802}
+  ]
+}
+```
+
+(Shown indented; on the wire it is one line after `DESCRIBE `.)
+
+| Key | Meaning |
+| --- | --- |
+| `protocol_version` | `3` |
+| `diaglib` | The library version on the robot (`MatchLog.VERSION`) |
+| `revision` | Starts at 1 when the server starts; see [When DESCRIBE is pushed](#when-describe-is-pushed) |
+| `max_rate_hz` | The highest `SUB` rate the robot sends |
+| `run` | The attached log, or `null` between OpModes (then `channels` and `tunables` are empty) |
+| `run.opMode` | The Driver Station name of the OpMode |
+| `run.alliance`, `run.build` | From the OpMode's `RunInfo` (`""` if not given) |
+| `run.phase` | `/Robot/Phase` now: `INIT`, `RUN`, `STOP` or the code's own |
+| `run.started` | When the log opened (ISO 8601 with offset) |
+| `run.file` | The log's file name, usable with `GETLOG` |
+| `channels` | Every channel in declaration order, tunables included; this is the `SUB ALL` column order |
+| `channels[].type` | The WPILOG type: `double`, `boolean`, `int64`, `string` or `struct:Pose2d` |
+| `channels[].unit` | Free text (`deg`, `in`, `m` for poses), `""` if none |
+| `channels[].group` | The first part of the name (`/Turret/AngleDeg` is in `Turret`); `""` for a name with no `/` inside. Dashboards draw one chart per group by default |
+| `channels[].policy` | When the file gets a value: `every loop`, `on change` or `max N Hz`. Live `DATA` is sampled regardless |
+| `tunables` | The live-editable numbers, in declaration order |
+| `tunables[].min`, `max` | Inclusive limits (`null` for an infinite limit) |
+| `tunables[].value` | The value when this `DESCRIBE` was made; later changes come as `TUNE` |
+| `tunables[].readonly` | `true` when `SET` would answer `ERR readonly` (grey the editor) |
+| `cameras` | Camera tunnels running on the robot (`LimelightTunnelManager`); connect to those ports on the robot's address |
+
+`/Events` is not a channel: events arrive as `EVENT`. The `/Metadata/*` and `/Logger/*` entries of the
+file are not channels either.
+
+## DATA
+
+```text
+DATA 12873400,RUN,41.5,true,1.2192;0.6096;1.5707963267948966,0.012
+```
+
+- The first value is **`t`, the sampling time in microseconds since the log opened**: the same clock as the
+  WPILOG file, so a live trace and the downloaded file line up.
+- Then one value per subscribed channel: for `SUB ALL` in the order of the latest `DESCRIBE`'s `channels`,
+  for a name list in the order given.
+- Each value is that channel's **latest value** when the server's own thread samples it; the robot loop
+  does no work for the live link. A slow loop gives repeated values; a fast loop gives values between
+  samples that only the file has.
+
+| Type | Format |
+| --- | --- |
+| `double` | Java `Double.toString`: `41.5`, `-0.25`, `1.0E-5`, `NaN`, `Infinity`, `-Infinity` |
+| `boolean` | `true` or `false` |
+| `int64` | Decimal, e.g. `-3` |
+| `string` | The text with each `,` replaced by `;` and each CR or LF by a space |
+| `struct:Pose2d` | `x;y;heading`: meters, meters, radians (counter-clockwise), each as a double |
+| any | Empty when the channel has no value yet or the name isn't in the current log |
+
+Split a DATA line at commas: there are always exactly 1 + (number of columns) fields.
+
+## Errors
+
+`ERR <code> <text>`: the code is one word from this list; the text after it is for people and may be
+absent.
+
+| Code | Meaning |
+| --- | --- |
+| `unknown` | Unknown command, tunable name or log file |
+| `invalid` | Malformed: syntax, a bad number, a bad file name, a line too long |
+| `range` | A `SET` value outside `[min, max]` |
+| `readonly` | Tuning is off |
+| `busy` | The log is still being recorded (`DELLOG`), or too many clients |
+| `io` | The robot could not read or delete the file |
+
+## Logs over the link
+
+Logs are the files `MatchLog` writes in `/sdcard/FIRST/diaglib/logs`.
+
+### LOGS
+
+```text
+LOGS
+LOGLIST [{"name":"2026_12_20__14_03_11__Qual2_TeleOp.wpilog","size":1048576,"opMode":"Qual2 TeleOp","started":"2026-12-20T14:03:11.250-0800","recording":true}, ...]
+```
+
+- Every `*.wpilog` file in the folder (not in sub-folders) whose name `GETLOG` accepts, **newest first** (by
+  name, which starts with the date and time).
+- `size` is the length in bytes now. `opMode` and `started` come from the file's header (for a log opened
+  in the last moment, whose header isn't saved yet, from the open log itself; `""` when the header can't
+  be read). `recording` is `true` while a `MatchLog` is still writing the file.
+- An empty or missing folder gives `LOGLIST []`.
+
+### GETLOG
+
+```text
+GETLOG 2026_12_20__14_03_11__Qual2_TeleOp.wpilog
+LOGDATA 2026_12_20__14_03_11__Qual2_TeleOp.wpilog 1048576
+<exactly 1048576 bytes>
+```
+
+- `name` is a name from `LOGLIST`: a plain file name of at most 255 characters ending in `.wpilog`
+  (lower case), with no `/`, `\`, `:`, NUL or other control character, not starting with `.`. Anything
+  else is `ERR invalid` (so `../x.wpilog` and `/sdcard/x.wpilog` are refused). A valid name that isn't a
+  regular file directly in the folder (including a link pointing out of it) is `ERR unknown`.
+- `size` is the file's length when the command arrives. Exactly that many bytes follow. A file that is
+  still recording is sent up to that length; its last record may be cut short (WPILOG readers stop at a
+  partial record), and the rest is written to the file as usual.
+- While the bytes are sent, the client's other lines wait in its queue (see [Slow clients](#slow-clients)).
+- If the file can't be opened: `ERR io` instead of `LOGDATA`. If reading fails after `LOGDATA` was sent,
+  the robot closes the connection (it can't keep the byte count).
+
+### DELLOG
+
+```text
+DELLOG 2026_12_19__18_40_02__Qual2_Auto.wpilog
+OK
+```
+
+The same name rules as `GETLOG`. `ERR busy` for a file still recording; `ERR io` if the delete fails.
+
+## Slow clients
+
+The robot loop never waits for the network:
+
+- The OpMode's thread only hands events, tune changes and phase changes to the server through a bounded,
+  lock-free queue (4096 lines; beyond that they are dropped and counted in the server's status). Values are
+  never handed over: the server's thread reads each channel's latest value.
+- Each client has its own queue of **1024 lines**. When it is full, new `DATA` and `EVENT` lines for that
+  client are dropped and counted, and `DROPPED n` is sent once there is room again.
+- Replies, `DESCRIBE`, `RUN` and `TUNE` are never dropped. A client whose queue reaches 2048 lines (it
+  stopped reading) is disconnected.
+
+## Examples
+
+`>` is the client, `<` the robot.
+
+Connecting during INIT, then START:
+
+```text
+> HOWDY
+< DESCRIBE {"protocol_version":3,"diaglib":"1.0.0-dev","revision":3,"max_rate_hz":100,"run":{"opMode":"Qual2 TeleOp","alliance":"RED","build":"b42","phase":"INIT","started":"2026-12-20T14:03:11.250-0800","file":"2026_12_20__14_03_11__Qual2_TeleOp.wpilog"},"channels":[{"name":"/Robot/Phase","type":"string","unit":"","group":"Robot","policy":"on change"},{"name":"/Turret/AngleDeg","type":"double","unit":"deg","group":"Turret","policy":"every loop"},{"name":"/Shooter/P","type":"double","unit":"","group":"Shooter","policy":"on change"}],"tunables":[{"name":"/Shooter/P","type":"double","unit":"","min":0,"max":1,"value":0.01,"readonly":false}],"cameras":[]}
+> SUB ALL rate=50
+< OK
+< DATA 2410000,INIT,0.0,0.01
+< DATA 2430000,INIT,0.0,0.01
+< RUN {"opMode":"Qual2 TeleOp","phase":"RUN"}
+< EVENT 5120336 START
+< DATA 5130000,RUN,3.5,0.01
+```
+
+Tuning:
+
+```text
+> SET /Shooter/P=0.012
+< OK
+< TUNE /Shooter/P=0.012
+< EVENT 6002113 Tune: /Shooter/P = 0.012 (was 0.01)
+> SET /Shooter/P=7
+< ERR range /Shooter/P must be within [0.0, 1.0]
+> SET /Shooter/Q=1
+< ERR unknown /Shooter/Q
+> SET /Shooter/P=fast
+< ERR invalid not a number: fast
+```
+
+STOP, then the next OpMode (the subscription carries over):
+
+```text
+< RUN {"opMode":"Qual2 TeleOp","phase":"STOP"}
+< EVENT 151200410 STOP: 40211 values, 0 dropped, queue peak 31, 1450 ns per value; /Shooter/P = 0.012
+< DESCRIBE {"protocol_version":3,...,"revision":4,...,"run":null,"channels":[],"tunables":[],"cameras":[]}
+< DESCRIBE {"protocol_version":3,...,"revision":5,...,"run":{"opMode":"Qual2 Auto",...},"channels":[...],...}
+< DATA 1210000,INIT,...
+```
+
+Downloading the log just recorded:
+
+```text
+> LOGS
+< LOGLIST [{"name":"2026_12_20__14_03_11__Qual2_TeleOp.wpilog","size":1203344,"opMode":"Qual2 TeleOp","started":"2026-12-20T14:03:11.250-0800","recording":false}]
+> GETLOG 2026_12_20__14_03_11__Qual2_TeleOp.wpilog
+< LOGDATA 2026_12_20__14_03_11__Qual2_TeleOp.wpilog 1203344
+< (1203344 bytes)
+> GETLOG ../../settings.properties
+< ERR invalid not a log file name: ../../settings.properties
+```
+
+From a terminal: `nc 192.168.43.1 5599`, then type `HOWDY`.
+
+## Changes from version 2
+
+| Version 2 | Version 3 |
+| --- | --- |
+| One server per OpMode, from the YAML schema | One server per app, fed from the attached `MatchLog`; enabled by an OpMode, off by default |
+| `DESCRIBE {protocol_version, max_rate_hz, fields, graphs, controls, cameras}` | `DESCRIBE {protocol_version, diaglib, revision, max_rate_hz, run, channels, tunables, cameras}`; pushed again with a new `revision` |
+| `HELLO`, `FIELDS`, `LISTCFG` | Removed (`ERR unknown`) |
+| `DATA v1,v2,...` | `DATA t,v1,v2,...` with the robot time first |
+| `SET` → `OK` / `ERR invalid` / `ERR no-config` / `ERR bad-format` | `OK` / `ERR unknown` / `ERR invalid` / `ERR range` / `ERR readonly`; accepted values are logged |
+| Unknown `SUB` names were left out of `DATA` | They are kept as empty columns |
+| — | `EVENT`, `TUNE`, `RUN`, `DROPPED` pushes; `LOGS`, `GETLOG`, `DELLOG`, `PING` |
