@@ -1,7 +1,7 @@
 # Releasing diaglib
 
-**Decision (2026-12-20): diaglib 1.0.0 is released only after real matches pass** with it on the robot
-(QUAL2's match logs checked). Until then nothing is tagged or published; QUAL2 uses a locally built AAR.
+**1.0.0 released 2026-12-20**, after the robot checks on Helios (match log, live server, AdvantageScope RLOG,
+EclipseDashboard v0.4.0). The earlier plan was to wait for real matches; the release was approved without them.
 
 The version is already set for 1.0.0 in two places, which must agree with the tag:
 
@@ -27,11 +27,11 @@ EclipseDashboard.
 
 ## 2. Merge to main
 
-The work is on branch `next`; releases are tagged on `main` (CI runs on `main`):
+The release work is on a branch (for 1.0.0, `release-1.0.0`); releases are tagged on `main` (CI runs on `main`):
 
 ```sh
 git checkout main
-git merge --ff-only next
+git merge --ff-only release-1.0.0
 git push origin main
 ```
 
