@@ -109,12 +109,22 @@ public final class SessionTest {
         JSONArray tun = d.getJSONArray("tunables");
         assertEquals(1, tun.length());
         JSONObject p = tun.getJSONObject(0);
-        assertTrue(line, line.contains("\"tunables\":[{\"name\":\"/Shooter/P\",\"type\":\"double\",\"unit\":\"\",\"min\":0,\"max\":1,\"value\":0.01,\"readonly\":false}]"));
+        assertTrue(line, line.contains("\"tunables\":[{\"name\":\"/Shooter/P\",\"kind\":\"number\",\"type\":\"double\",\"unit\":\"\",\"min\":0,\"max\":1,\"initial\":0.01,\"value\":0.01,\"readonly\":false}]"));
         assertEquals("/Shooter/P", p.getString("name"));
         assertEquals(0, p.getDouble("min"), 0);
         assertEquals(1, p.getDouble("max"), 0);
         assertEquals(0.01, p.getDouble("value"), 0);
+        assertEquals(0.01, p.getDouble("initial"), 0);
+        assertEquals("number", p.getString("kind"));
         assertFalse(p.getBoolean("readonly"));
+    }
+
+    @Test public void initialStaysTheDeclaredValueWhileValueFollowsChanges() throws Exception {
+        openFull();
+        assertEquals("OK", a.reply("SET /Shooter/P=0.5"));
+        JSONObject p = describe(a.reply("HOWDY")).getJSONArray("tunables").getJSONObject(0);
+        assertEquals(0.01, p.getDouble("initial"), 0);
+        assertEquals(0.5, p.getDouble("value"), 0);
     }
 
     @Test public void describeKeysComeInTheDocumentedOrder() throws Exception {
@@ -392,6 +402,101 @@ public final class SessionTest {
         ((MatchLog.Tunable) find("/Shooter/P")).sync();                   // unchanged: nothing
         hub.tick(t + 1);
         assertEquals(Arrays.asList("TUNE /Shooter/P=0.3"), a.drain());
+    }
+
+    // ---- Commands ----------------------------------------------------------------------------------------
+
+    private volatile double beat = -1;
+
+    private long openWithCommand() {
+        openFull();
+        log.command("/Lab/Heartbeat", "s", 0, 1000, v -> beat = v);
+        return Fake.settle(hub, log.startNanos() + 2_000_000);
+    }
+
+    @Test public void aCommandIsATunableOfKindCommandWithNoValueYet() throws Exception {
+        openWithCommand();
+        String line = a.reply("HOWDY");
+        JSONObject d = describe(line);
+        JSONArray tun = d.getJSONArray("tunables");
+        assertEquals(2, tun.length());
+        JSONObject c = tun.getJSONObject(1);
+        assertEquals("/Lab/Heartbeat", c.getString("name"));
+        assertEquals("command", c.getString("kind"));
+        assertEquals("double", c.getString("type"));
+        assertEquals("s", c.getString("unit"));
+        assertTrue(c.isNull("initial"));
+        assertTrue(c.isNull("value"));
+        assertFalse(c.getBoolean("readonly"));
+        assertTrue(line, line.contains("{\"name\":\"/Lab/Heartbeat\",\"kind\":\"command\",\"type\":\"double\",\"unit\":\"s\",\"min\":0,\"max\":1000,\"initial\":null,\"value\":null,\"readonly\":false}"));
+        JSONArray ch = d.getJSONArray("channels");
+        JSONObject channel = ch.getJSONObject(ch.length() - 1);
+        assertEquals("/Lab/Heartbeat", channel.getString("name"));
+        assertEquals("max 1 Hz", channel.getString("policy"));
+    }
+
+    @Test public void setOnACommandRunsTheSetterButIsNeitherTunedNorPushed() throws Exception {
+        long t = openWithCommand();
+        Fake b = new Fake(hub, tmp.getRoot());
+        a.reply("HOWDY");
+        b.reply("HOWDY");
+        a.drain();
+        b.drain();
+        for (int i = 1; i <= 5; i++) assertEquals("OK", a.reply("SET /Lab/Heartbeat=" + i));
+        assertEquals(5, beat, 0);
+        hub.tick(t + 1);
+        List<String> out = a.drain();
+        for (int i = 0; i < 5; i++) assertEquals("OK", out.remove(0));
+        assertEquals(out.toString(), 1, out.size());                      // only "started", once
+        assertTrue(out.get(0), out.get(0).matches("EVENT \\d+ Command /Lab/Heartbeat: started"));
+        List<String> other = b.drain();
+        assertEquals(other.toString(), 1, other.size());
+        assertTrue(other.get(0).endsWith("Command /Lab/Heartbeat: started"));
+        assertEquals(5, ((MatchLog.Tunable) find("/Lab/Heartbeat")).get(), 0);
+    }
+
+    @Test public void aCommandAnswersLikeATunable() {
+        long t = openWithCommand();
+        assertEquals("ERR range /Lab/Heartbeat must be within [0.0, 1000.0]", a.reply("SET /Lab/Heartbeat=1001"));
+        assertEquals("ERR invalid not a number: x", a.reply("SET /Lab/Heartbeat=x"));
+        assertEquals(-1, beat, 0);
+        a.reply("SUB /Lab/Heartbeat rate=50");
+        hub.tick(t + 1);
+        assertEquals("DATA " + log.micros(t + 1) + ",", a.last());          // no value yet
+        assertEquals("OK", a.reply("SET /Lab/Heartbeat=12.5"));
+        hub.tick(t + 40_000_000L);
+        assertEquals("DATA " + log.micros(t + 40_000_000L) + ",12.5", a.last());
+        hub.stop();
+        assertEquals("ERR readonly tuning is off", a.reply("SET /Lab/Heartbeat=3"));
+        assertEquals(12.5, beat, 0);
+    }
+
+    // ---- Pose arrays ------------------------------------------------------------------------------------
+
+    @Test public void poseArraysAreDescribedAndSentAsPosesSeparatedByBars() throws Exception {
+        open();
+        MatchLog.Pose one = log.pose("/Odometry/Robot");
+        MatchLog.Poses path = log.poses("/Auto/Path");
+        long t = Fake.settle(hub, log.startNanos() + 1_000_000);
+        JSONObject c = describe(a.reply("HOWDY")).getJSONArray("channels").getJSONObject(2);
+        assertEquals("/Auto/Path", c.getString("name"));
+        assertEquals("struct:Pose2d[]", c.getString("type"));
+        assertEquals("m", c.getString("unit"));
+        assertEquals("on change", c.getString("policy"));
+
+        a.reply("SUB /Odometry/Robot,/Auto/Path rate=50");
+        hub.tick(t + 1);
+        assertEquals("DATA " + log.micros(t + 1) + ",,", a.last());
+        one.set(1.25, -0.5, 3.0);
+        path.set(new double[] {1, 2.5}, new double[] {0, -1}, new double[] {0.5, Math.PI}, 2);
+        hub.tick(t + 30_000_000L);
+        assertEquals("DATA " + log.micros(t + 30_000_000L) + ",1.25;-0.5;3.0,1.0;0.0;0.5|2.5;-1.0;" + Math.PI, a.last());
+        path.set(new double[] {4}, new double[] {5}, new double[] {6}, 1);
+        hub.tick(t + 60_000_000L);
+        assertEquals("DATA " + log.micros(t + 60_000_000L) + ",1.25;-0.5;3.0,4.0;5.0;6.0", a.last());
+        path.set(null, null, null, 0);                                    // empty: an empty field
+        hub.tick(t + 90_000_000L);
+        assertEquals("DATA " + log.micros(t + 90_000_000L) + ",1.25;-0.5;3.0,", a.last());
     }
 
     // ---- EVENT / RUN -----------------------------------------------------------------------------------

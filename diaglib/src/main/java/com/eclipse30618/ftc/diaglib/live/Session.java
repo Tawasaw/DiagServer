@@ -275,7 +275,10 @@ final class Session implements LiveHub.Client {
         return b.toString();
     }
 
-    /** A DATA value: the latest value as text, with ',' as ';' and CR/LF as spaces (a pose is x;y;heading). */
+    /**
+     * A DATA value: the latest value as text, with ',' as ';' and CR/LF as spaces (a pose is x;y;heading, a pose
+     * array x;y;heading|x;y;heading|...).
+     */
     private static void value(StringBuilder b, MatchLog.Channel c) {
         if (c == null) return;
         String s;
@@ -330,10 +333,12 @@ final class Session implements LiveHub.Client {
             if (b.charAt(b.length() - 1) != '[') b.append(',');
             b.append('{');
             Json.str(Json.key(b, "name"), t.name());
+            Json.str(Json.key(b, "kind"), t.kind());
             Json.str(Json.key(b, "type"), t.type());
             Json.str(Json.key(b, "unit"), t.unit());
             Json.num(Json.key(b, "min"), t.min());
             Json.num(Json.key(b, "max"), t.max());
+            Json.num(Json.key(b, "initial"), t.initial());
             double v;
             try {
                 v = t.get();

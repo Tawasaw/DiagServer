@@ -26,7 +26,8 @@ final class LogRing {
     static final long FLUSH_NS = 250_000_000L, SYNC_NS = 1_000_000_000L;
     private static final int COST_SAMPLE_MASK = 63;       // time one push in 64
 
-    private static final byte BOOLEAN = 1, INT64 = 2, DOUBLE = 3, STRING = 4, EVENT = 5, POSE = 6;
+    static final long HOUSEKEEPING_NS = 100_000_000L;
+    private static final byte BOOLEAN = 1, INT64 = 2, DOUBLE = 3, STRING = 4, EVENT = 5, POSE = 6, DOUBLES = 7;
 
     private final int[] ids = new int[CAPACITY];
     private final byte[] kinds = new byte[CAPACITY];
@@ -52,6 +53,7 @@ final class LogRing {
     private volatile long written;
     private volatile boolean robotLogWorks = true;
     private volatile int epochId;                 // /SystemStats/EpochTimeMicros, written by the writer each second
+    private volatile Runnable housekeeping;       // run by the writer about every 100 ms (MatchLog's off-loop checks)
 
     /** An entry to start, in id order; {@code schema} is set for struct schema entries. */
     private static final class Start {
@@ -110,6 +112,11 @@ final class LogRing {
     void putEvent(int id, String v, long ns) { push(EVENT, id, 0, 0, 0, 0, v, ns); }
     /** Three doubles: a WPILib {@code Pose2d} struct (x m, y m, heading rad). */
     void putPose(int id, double x, double y, double h, long ns) { push(POSE, id, 0, x, y, h, null, ns); }
+    /**
+     * The first {@code count} doubles of {@code v} back to back (a {@code struct:Pose2d[]} is 3 per pose). The
+     * array is kept until written: pass one nobody changes afterwards.
+     */
+    void putDoubles(int id, double[] v, int count, long ns) { push(DOUBLES, id, count, 0, 0, 0, v, ns); }
 
     private void push(byte kind, int id, long l, double a, double b, double c, Object o, long ns) {
         long sampleStart = (pushed & COST_SAMPLE_MASK) == 0 ? System.nanoTime() : 0;   // racy read is fine
@@ -152,7 +159,7 @@ final class LogRing {
         List<Start> newStarts = new ArrayList<>();
         try (FileOutputStream fos = new FileOutputStream(file)) {
             WpiLogWriter log = new WpiLogWriter(new BufferedOutputStream(fos, 1 << 16), header);
-            long lastFlush = System.nanoTime(), lastSync = lastFlush, lastEpoch = lastFlush;
+            long lastFlush = System.nanoTime(), lastSync = lastFlush, lastEpoch = lastFlush, lastChores = lastFlush;
             while (true) {
                 long end = published;            // read before draining starts: every id in [tail, end) is started
                 synchronized (lock) {
@@ -194,6 +201,15 @@ final class LogRing {
                     log.appendInt64(wpi[epoch], System.currentTimeMillis() * 1000L, us(System.nanoTime()));
                     lastEpoch = now;
                 }
+                Runnable chores = housekeeping;
+                if (chores != null && now - lastChores >= HOUSEKEEPING_NS && !closing) {
+                    lastChores = now;
+                    try {
+                        chores.run();              // it may push into this ring: it is read on the next pass
+                    } catch (Throwable ignored) {
+                        // a check never stops the writer
+                    }
+                }
             }
             log.flush();
             fos.getFD().sync();
@@ -225,6 +241,9 @@ final class LogRing {
                 pose[1] = d1[i];
                 pose[2] = d2[i];
                 log.appendDoubles(id, pose, 3, us);
+                break;
+            case DOUBLES:
+                log.appendDoubles(id, (double[]) objects[i], (int) longs[i], us);
                 break;
             default:
                 return;
@@ -285,6 +304,14 @@ final class LogRing {
     /** Makes the writer add the wall-clock time (microseconds since 1970) to entry {@code id} once a second. */
     void epochEverySecond(int id) {
         epochId = id;
+    }
+
+    /**
+     * Makes the writer run {@code r} about every 100 ms while it is open, off the robot loop (MatchLog's SDK
+     * status poll and command timeouts). Exceptions are caught.
+     */
+    void housekeeping(Runnable r) {
+        housekeeping = r;
     }
 
     /** Time zero of the file's timestamps ({@link System#nanoTime()}). */

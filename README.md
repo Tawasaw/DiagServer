@@ -170,13 +170,16 @@ MatchLog.Flag ready    = log.flag("/Shot/Ready");                      // writte
 MatchLog.Text mode     = log.text("/Shot/Mode");
 MatchLog.Pose pose     = log.pose("/Odometry/Robot");                  // WPILib Pose2d, meters
 MatchLog.Number range  = log.number("/Vision/RangeIn", "in", Policy.maxHz(20));
+MatchLog.Poses path    = log.poses("/Auto/Path");                     // WPILib Pose2d[], written when it changes
 MatchLog.Tunable p     = log.tunable("/Shooter/P", "", 0, 1, () -> shooterP, v -> shooterP = v);
+MatchLog.Command beat  = log.command("/Lab/Heartbeat", "", 0, 1e9, v -> lastBeat = v);   // sent again and again
 
 // every loop
 target.set(turretDeg);
 ready.set(aimed);
 mode.set(shotMode.name());
 pose.setInches(x, y, headingRad);
+path.setInches(xs, ys, headings, count);                               // arrays are copied: reuse them
 log.event("Support", "pose reset in the audience-wall corner");          // also copied to RobotLog
 ```
 
@@ -186,6 +189,9 @@ log.event("Support", "pose reset in the audience-wall corner");          // also
 - Cost on a Control Hub: about 0.05 ms per loop for 30 values. Through a power cut it kept every sample; the CSV and text logs lost about 2.4 s.
 - A full ring drops values and counts them; the loop never waits. Logging never throws into robot code (check `log.error()`), except when one name is declared twice with different types.
 - Tunables are logged with every change. They can be changed only when `allowTuning(true)` is on: the live server turns it on for the log it shows while it is enabled, and off otherwise.
+- **Commands** (`log.command(...)`) are tunables for values a dashboard or lab script sends again and again (a heartbeat, a jog speed). A `SET` runs the setter but is not logged or pushed one by one: the log gets `Command <name>: started` at the first, `Command <name>: stopped` after a quiet second, and the value on channel `<name>` at most once a second.
+- **Pose arrays** (`log.poses(...)`, `struct:Pose2d[]`) hold a path, Auto targets or the tags a camera sees; `set(xs, ys, headings, count)` in meters or `setInches(...)`. Written when the contents change (`Policy.EVERY_LOOP` to write every call); AdvantageScope draws them on its field.
+- **SDK warnings and errors**: about once a second, on the log's own thread and whether or not the live server is on, the log reads the SDK's global warning and error (what the Driver Station shows). Changes go to `/Robot/SdkWarning` and `/Robot/SdkError` (declared at the first one, `""` once clear) and to events `SDK warning: <text>`, `SDK warning cleared`, `SDK error: <text>`. An OpMode crash is logged as `SDK error: User code threw an uncaught exception: <exception>` at STOP.
 - The writer's output is byte-for-byte identical to NextFTC's `WPILogWriter`. `diaglib/src/test/resources/golden/all-types.wpilog` is the reference file for readers. To regenerate it after an intended format change, run the tests with `-Ddiaglib.writeGolden=<folder>`.
 
 Download logs with `adb pull /sdcard/FIRST/diaglib/logs ./logs`, or over Wi-Fi with the live server's `LOGS` and `GETLOG` (below).
@@ -198,7 +204,7 @@ Download logs with `adb pull /sdcard/FIRST/diaglib/logs ./logs`, or over Wi-Fi w
 - **One server for the whole app.** Each OpMode's `MatchLog.open(...)` attaches its log while it is open (INIT to STOP), and the dashboard gets a new `DESCRIBE` with a higher `revision`. Between OpModes the server describes "no run" and keeps its clients and their subscriptions.
 - **No YAML.** The channel list, units, groups (the first part of a name: `/Turret/AngleDeg` is in `Turret`) and tunables come from what the OpMode declared.
 - **No cost in the loop.** The server's own low-priority thread reads each channel's latest value at the rate a client asked for (at most 100 per second). The OpMode only hands events, tune changes and phase changes to a bounded lock-free queue; a slow client loses `DATA` and `EVENT` lines (it is told how many with `DROPPED n`), never the robot.
-- **Tuning.** While the server is on, `SET name=value` changes a tunable within its limits; the setter runs on the server's thread, so make the tuned field `volatile`. The value and a `Tune:` event go into the match log, and every dashboard gets `TUNE name=value`. While it is off, tunables are read-only and there is no listener. The match log is written either way.
+- **Tuning.** While the server is on, `SET name=value` changes a tunable within its limits; the setter runs on the server's thread, so make the tuned field `volatile`. The value and a `Tune:` event go into the match log, and every dashboard gets `TUNE name=value`. `DESCRIBE` gives each tunable's `kind` (`number` or `command`) and its `initial` value (the value it was declared with, for a "reset"). A command's `SET` is answered the same way but is not pushed: only its started/stopped events are. While the server is off, tunables are read-only and there is no listener. The match log is written either way.
 - **Logs over Wi-Fi.** `LOGS` lists `/sdcard/FIRST/diaglib/logs`, `GETLOG name` sends one file (a log still recording is sent up to its current size), `DELLOG name` deletes a finished one. Names that could reach outside the folder are refused.
 - **Cameras.** A started `LimelightTunnelManager` is listed in `DESCRIBE` (`cameras`); the tunnels themselves are unchanged.
 - **From code**, if you need it: `LiveServer.enabled()`, `LiveServer.setEnabled(on)`, and `LiveServer.get().status()` (for example `on: TCP 5599, 1 client, showing Qual2 TeleOp`). The same switch runs the [RLOG server](#advantagescope-live-rlog) for AdvantageScope; both are fed from one hub (`LiveServers.get()`).
@@ -222,7 +228,7 @@ What to expect:
 - **One view per OpMode.** A connection shows one log from its INIT. After STOP the finished run stays on screen (keepalives, no new values). At the next OpMode's INIT the robot closes the connection; AdvantageScope reconnects by itself within about a second and starts a fresh view at time 0, the new file's clock. Connecting between OpModes waits for the next INIT.
 - **Times are the file's**: seconds since the log opened, so the live view and the downloaded `.wpilog` line up.
 - **No cost in the loop**, as for protocol 3: the server's thread reads each channel's latest value 50 times a second and sends only what changed. Events are sent at their own time. A value set and reset between two samples is only in the file.
-- **What is sent**: every channel (poses as `struct:Pose2d` with their `/.schema/struct:*` schemas, as AdvantageKit sends them), tunables' values, `/Events`, `/Metadata/*`, `/DriverStation/Enabled`, `/DriverStation/Autonomous`, `/DriverStation/AllianceStation` and `/SystemStats/EpochTimeMicros` (once a second). Texts over 32767 bytes are cut (RLOG's limit). RLOG only sends: change tunables with a protocol-3 dashboard.
+- **What is sent**: every channel (poses as `struct:Pose2d` and pose arrays as `struct:Pose2d[]`, with their `/.schema/struct:*` schemas, as AdvantageKit sends them; at most 1365 poses per array), tunables' values, `/Events`, `/Metadata/*`, `/DriverStation/Enabled`, `/DriverStation/Autonomous`, `/DriverStation/AllianceStation` and `/SystemStats/EpochTimeMicros` (once a second). Texts over 32767 bytes are cut (RLOG's limit). RLOG only sends: change tunables with a protocol-3 dashboard.
 - **Several laptops**: up to 8 at once. A slow one loses frames, then gets the whole current state again; the robot never waits. A client that sends nothing for 3 s is disconnected (AdvantageScope sends a heartbeat every half second, and reconnects when its link drops).
 - **Another port (advanced)**: `rlog.port=<port>` in `/sdcard/FIRST/diaglib/settings.properties` (then restart the robot app) puts RLOG on a port of its own, not shared; AdvantageScope then needs the same `rlogPort` in its `prefs.json` (its Preferences window has no field for it). This is also the way out if a future AdvantageScope ever sends something that looks like an HTTP method first. If the port is busy the server says so in its status and retries every 2 s; the protocol-3 server is not affected.
 - **From code**: `RlogServer.get().status()` (for example `on: TCP 5800 (shared with Limelight), 1 client`).

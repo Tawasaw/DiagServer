@@ -32,11 +32,14 @@ import org.firstinspires.ftc.robotcore.internal.system.AppUtil;
  * MatchLog.Number target = log.number("/Turret/TargetDeg", "deg");
  * MatchLog.Flag ready    = log.flag("/Shot/Ready");
  * MatchLog.Pose pose     = log.pose("/Odometry/Robot");
+ * MatchLog.Poses path    = log.poses("/Auto/Path");                     // a Pose2d[]: written when it changes
  * MatchLog.Tunable p     = log.tunable("/Shooter/P", "", 0, 1, () -> shooterP, v -> shooterP = v);
+ * MatchLog.Command beat  = log.command("/Lab/Heartbeat", "", 0, 1e9, v -> lastBeat = v);   // sent again and again
  *
  * target.set(deg);
  * ready.set(aimed);
  * pose.setInches(x, y, headingRad);
+ * path.setInches(xs, ys, headings, count);
  * log.event("Support", "pose reset in the audience-wall corner");
  * }</pre>
  *
@@ -51,6 +54,8 @@ import org.firstinspires.ftc.robotcore.internal.system.AppUtil;
 public final class MatchLog implements Closeable {
     public static final String VERSION = "1.0.0-dev";
     public static final String POSE_TYPE = "struct:Pose2d";
+    /** A WPILib {@code Pose2d[]}: the Pose2d structs back to back, as WPILib and AdvantageKit log them. */
+    public static final String POSES_TYPE = "struct:Pose2d[]";
     public static final double METERS_PER_INCH = 0.0254;
     public static final String PHASE = "/Robot/Phase", EVENTS = "/Events";
     /**
@@ -59,6 +64,13 @@ public final class MatchLog implements Closeable {
      */
     public static final String ENABLED = "/DriverStation/Enabled", AUTONOMOUS = "/DriverStation/Autonomous",
             ALLIANCE_STATION = "/DriverStation/AllianceStation", EPOCH_TIME = "/SystemStats/EpochTimeMicros";
+    /**
+     * The SDK's global warning and error (what the Driver Station shows), polled about once a second off the
+     * robot loop. Declared at the first warning or error; "" once it clears. An OpMode crash is logged as an
+     * error too ("User code threw an uncaught exception: ...").
+     */
+    public static final String SDK_WARNING = "/Robot/SdkWarning", SDK_ERROR = "/Robot/SdkError";
+    static final long SDK_POLL_NS = 1_000_000_000L;
     /** The RunInfo key for the OpMode kind: {@code AUTONOMOUS} or {@code TELEOP} (detected when not given). */
     public static final String MODE = "mode";
 
@@ -68,6 +80,7 @@ public final class MatchLog implements Closeable {
     private final Map<String, Channel> byName = new LinkedHashMap<>();   // under itself
     private volatile List<Channel> channels = Collections.emptyList();   // copy-on-write for the live server
     private final List<Tunable> tunables = new ArrayList<>();             // under byName
+    private volatile List<Command> commands = Collections.emptyList();   // copy-on-write, written under byName
     private final int eventsId;
     private final Text phase;
     private final int enabledId;
@@ -79,6 +92,33 @@ public final class MatchLog implements Closeable {
     private long events;                                                  // under byName
     @SuppressWarnings("unused") // held strongly: the SDK keeps listeners in a WeakReferenceSet
     private OpModeManagerNotifier.Notifications hooks;
+    private final Object sdkLock = new Object();
+    private String sdkWarning = "", sdkError = "";                        // under sdkLock: the last seen
+    private Text sdkWarningText, sdkErrorText;                            // under sdkLock: declared when first needed
+    private boolean sdkPolled, sdkMissing;                                // under sdkLock
+    private long lastSdkPoll;                                             // under sdkLock
+
+    /** Where the SDK status comes from (tests replace it). Both may return null for "none". */
+    interface SdkStatus {
+        String warning();
+
+        String error();
+    }
+
+    /** The SDK's own: {@code RobotLog.getGlobalWarningMessage().message} and {@code RobotLog.getGlobalErrorMsg()}. */
+    static final SdkStatus ROBOT_LOG = new SdkStatus() {
+        @Override public String warning() {
+            com.qualcomm.robotcore.util.RobotLog.GlobalWarningMessage m =
+                    com.qualcomm.robotcore.util.RobotLog.getGlobalWarningMessage();
+            return m == null ? null : m.message;
+        }
+
+        @Override public String error() {
+            return com.qualcomm.robotcore.util.RobotLog.getGlobalErrorMsg();
+        }
+    };
+
+    static volatile SdkStatus sdk = ROBOT_LOG;
 
     private static volatile MatchLog current;                             // the most recently opened, while open
     private static volatile Watcher watcher;
@@ -215,6 +255,7 @@ public final class MatchLog implements Closeable {
         int epoch = ring.start(EPOCH_TIME, WpiLogWriter.INT64, meta("us", Policy.maxHz(1)));
         ring.putInt64(epoch, System.currentTimeMillis() * 1000L, now);
         ring.epochEverySecond(epoch);                                    // then from the writer thread: no loop cost
+        ring.housekeeping(this::housekeeping);                           // SDK status and command timeouts, off the loop
     }
 
     private static final java.util.regex.Pattern ALLIANCE =
@@ -300,14 +341,35 @@ public final class MatchLog implements Closeable {
         synchronized (byName) {
             Channel c = existing(name, Pose.class, "m");
             if (c != null) return (Pose) c;
-            if (!poseSchemaWritten) {
-                ring.schema("Translation2d", "double x;double y");
-                ring.schema("Rotation2d", "double value");
-                ring.schema("Pose2d", "Translation2d translation;Rotation2d rotation");
-                poseSchemaWritten = true;
-            }
+            poseSchemas();
             return add(new Pose(this, name, policy));
         }
+    }
+
+    /**
+     * Several field positions as a WPILib {@code Pose2d[]} (meters, radians): a planned path, the targets of
+     * an Auto, the poses a camera sees. Written when the contents change.
+     */
+    public Poses poses(String name) {
+        return poses(name, Policy.ON_CHANGE);
+    }
+
+    public Poses poses(String name, Policy policy) {
+        synchronized (byName) {
+            Channel c = existing(name, Poses.class, "m");
+            if (c != null) return (Poses) c;
+            poseSchemas();
+            return add(new Poses(this, name, policy));
+        }
+    }
+
+    /** The struct schemas a Pose2d needs, once per file (nested types first). Under byName. */
+    private void poseSchemas() {
+        if (poseSchemaWritten) return;
+        ring.schema("Translation2d", "double x;double y");
+        ring.schema("Rotation2d", "double value");
+        ring.schema("Pose2d", "Translation2d translation;Rotation2d rotation");
+        poseSchemaWritten = true;
     }
 
     /**
@@ -320,10 +382,34 @@ public final class MatchLog implements Closeable {
         synchronized (byName) {
             Channel c = existing(name, Tunable.class, unit);
             if (c != null) return (Tunable) c;
-            Tunable t = add(new Tunable(this, name, unit, min, max, getter, setter));
+            Tunable t = add(new Tunable(this, name, unit, Policy.ON_CHANGE, min, max, getter, setter));
             tunables.add(t);
-            t.record(getter.getAsDouble());
+            double v = getter.getAsDouble();
+            t.initial = v;
+            t.record(v);
             return t;
+        }
+    }
+
+    /**
+     * A value the live dashboard sends again and again, such as a lab test's heartbeat or a jog speed: changed
+     * with {@code SET} like a tunable (same limits and replies, read-only unless {@link #allowTuning(boolean)}),
+     * but a {@code SET} is not logged as a change and not pushed to dashboards. Instead the log gets one
+     * {@code "Command <name>: started"} event at the first {@code SET}, {@code "Command <name>: stopped"} once
+     * none has come for 1 s (checked off the robot loop), and the value on channel {@code name} at most once a
+     * second. {@code setter} runs on the live server's thread: make what it writes {@code volatile}.
+     */
+    public Command command(String name, String unit, double min, double max, DoubleConsumer setter) {
+        if (!(min <= max)) throw new IllegalArgumentException(name + ": min > max");
+        synchronized (byName) {
+            Channel c = existing(name, Command.class, unit);
+            if (c != null) return (Command) c;
+            Command cmd = add(new Command(this, name, unit, min, max, setter));
+            tunables.add(cmd);
+            List<Command> list = new ArrayList<>(commands);
+            list.add(cmd);
+            commands = Collections.unmodifiableList(list);
+            return cmd;
         }
     }
 
@@ -471,6 +557,100 @@ public final class MatchLog implements Closeable {
         return copy;
     }
 
+    // ---- Off the robot loop: SDK status, command timeouts ----------------------------------------------
+
+    /** Run by the writer thread about every 100 ms while the log is open. */
+    private void housekeeping() {
+        housekeeping(System.nanoTime());
+    }
+
+    /** Ends the commands quiet for 1 s, and polls the SDK status about once a second. Package-private for tests. */
+    void housekeeping(long nowNanos) {
+        if (closed) return;
+        for (Command c : commands) c.stopIfQuiet(nowNanos);
+        boolean due;
+        synchronized (sdkLock) {
+            due = !sdkPolled || nowNanos - lastSdkPoll >= SDK_POLL_NS;
+            if (due) lastSdkPoll = nowNanos;
+        }
+        if (due) pollSdk();
+    }
+
+    /** Reads the SDK's global warning and error and logs what changed. Never throws. */
+    void pollSdk() {
+        SdkStatus source = sdk;
+        if (source == null || closed) return;
+        String warning, error;
+        synchronized (sdkLock) {
+            if (sdkMissing) return;
+            sdkPolled = true;
+            try {
+                warning = clean(source.warning());
+                error = clean(source.error());
+            } catch (LinkageError e) {
+                sdkMissing = true;                   // no SDK (host tests): stop asking
+                return;
+            } catch (Throwable e) {
+                return;                              // try again next time
+            }
+            if (!warning.equals(sdkWarning)) {
+                sdkWarning = warning;
+                if (sdkWarningText == null) sdkWarningText = text(SDK_WARNING);
+                sdkWarningText.set(warning);
+                if (warning.isEmpty()) event("SDK warning cleared", "");
+                else event("SDK warning", warning);
+            }
+            sdkErrorChanged(error);
+        }
+    }
+
+    /** Under sdkLock. */
+    private void sdkErrorChanged(String error) {
+        if (error.equals(sdkError)) return;
+        sdkError = error;
+        if (sdkErrorText == null) sdkErrorText = text(SDK_ERROR);
+        sdkErrorText.set(error);
+        if (!error.isEmpty()) event("SDK error", error);
+    }
+
+    private static String clean(String s) {
+        return s == null ? "" : s.trim();
+    }
+
+    /**
+     * The uncaught exception that ended {@code opMode}, as the Driver Station words it, or null. SDK 11 keeps it
+     * in the OpMode (OpModeInternal's {@code exception}) and doesn't make it the global error, so it is read here
+     * at STOP. Never throws.
+     */
+    static String crash(Object opMode) {
+        try {
+            Class<?> internal = Class.forName("com.qualcomm.robotcore.eventloop.opmode.OpModeInternal");
+            if (!internal.isInstance(opMode)) return null;
+            for (String name : new String[] {"exception", "noClassDefFoundError"}) {
+                java.lang.reflect.Field f = internal.getDeclaredField(name);
+                f.setAccessible(true);
+                Object t = f.get(opMode);
+                if (t != null && !t.getClass().getName().endsWith("ForceStopException")) {
+                    return "User code threw an uncaught exception: " + t;
+                }
+            }
+        } catch (Throwable ignored) {
+            // another SDK: no crash detection
+        }
+        return null;
+    }
+
+    /** At STOP from the SDK: a last SDK poll, then the crash (if any) as the SDK error. */
+    private void stopped(OpMode opMode) {
+        pollSdk();
+        String crash = crash(opMode);
+        if (crash != null && !closed) {
+            synchronized (sdkLock) {
+                sdkErrorChanged(crash);
+            }
+        }
+    }
+
     private void register() {
         recording.add(file().getAbsoluteFile());
         current = this;
@@ -528,6 +708,7 @@ public final class MatchLog implements Closeable {
     @Override public void close() {
         synchronized (this) {
             if (closed) return;
+            for (Command c : commands) c.stopNow();      // before STOP: their last values and "stopped"
             phase("STOP");
             long values = ring.pushed(), dropped = ring.dropped(), peak = ring.peakDepth();
             double costNs = ring.pushCostNs();
@@ -540,6 +721,7 @@ public final class MatchLog implements Closeable {
                     .append(values).append(" values, ").append(dropped).append(" dropped, queue peak ").append(peak)
                     .append(", ").append(Math.round(costNs)).append(" ns per value");
             for (Tunable t : tunables()) {
+                if (t instanceof Command) continue;     // a command's last value says nothing about the run
                 String value;
                 try {
                     value = String.valueOf(t.get());
@@ -583,7 +765,9 @@ public final class MatchLog implements Closeable {
             }
 
             @Override public void onOpModePostStop(OpMode op) {
-                if (op == opMode) close();
+                if (op != opMode) return;
+                stopped(op);
+                close();
             }
         };
         try {
@@ -664,7 +848,7 @@ public final class MatchLog implements Closeable {
         }
 
         public final String name() { return name; }
-        /** The WPILOG type: double, boolean, int64, string or struct:Pose2d. */
+        /** The WPILOG type: double, boolean, int64, string, struct:Pose2d or struct:Pose2d[]. */
         public final String type() { return type; }
         public final String unit() { return unit; }
         public final Policy policy() { return policy; }
@@ -824,16 +1008,119 @@ public final class MatchLog implements Closeable {
         @Override public String latestText() { return Double.isNaN(x) ? "" : x + "," + y + "," + heading; }
     }
 
-    /** A number the live dashboard can change; see {@link MatchLog#tunable}. */
-    public static final class Tunable extends Channel {
+    /**
+     * Several WPILib {@code Pose2d} structs, a {@code struct:Pose2d[]} (x and y in meters, heading in radians,
+     * counter-clockwise). {@code set} copies the arrays when their contents changed, so callers may reuse them.
+     */
+    public static final class Poses extends Channel {
+        /** One value: x, y, heading for each pose. Never changed once made; {@code text} is made when needed. */
+        private static final class Snapshot {
+            final double[] v;
+            volatile String text;
+
+            Snapshot(double[] v) {
+                this.v = v;
+            }
+        }
+
+        private volatile Snapshot latest;
+
+        Poses(MatchLog log, String name, Policy policy) {
+            super(log, name, POSES_TYPE, "m", policy);
+        }
+
+        /** The first {@code count} poses of the three arrays (meters, radians). Null arrays count as empty. */
+        public void set(double[] xMeters, double[] yMeters, double[] headingRad, int count) {
+            set(xMeters, yMeters, headingRad, count, 1.0);
+        }
+
+        /** Same, from inches (FTC and Pedro units); stored in meters. */
+        public void setInches(double[] xInches, double[] yInches, double[] headingRad, int count) {
+            set(xInches, yInches, headingRad, count, METERS_PER_INCH);
+        }
+
+        private void set(double[] x, double[] y, double[] h, int count, double scale) {
+            int n = Math.max(0, count);
+            n = Math.min(n, x == null ? 0 : x.length);
+            n = Math.min(n, y == null ? 0 : y.length);
+            n = Math.min(n, h == null ? 0 : h.length);
+            Snapshot was = latest;
+            boolean changed = was == null || was.v.length != 3 * n;
+            for (int i = 0; !changed && i < n; i++) {
+                changed = Double.doubleToLongBits(x[i] * scale) != Double.doubleToLongBits(was.v[3 * i])
+                        || Double.doubleToLongBits(y[i] * scale) != Double.doubleToLongBits(was.v[3 * i + 1])
+                        || Double.doubleToLongBits(h[i]) != Double.doubleToLongBits(was.v[3 * i + 2]);
+            }
+            Snapshot now = was;
+            if (changed) {
+                double[] v = new double[3 * n];
+                for (int i = 0; i < n; i++) {
+                    v[3 * i] = x[i] * scale;
+                    v[3 * i + 1] = y[i] * scale;
+                    v[3 * i + 2] = h[i];
+                }
+                now = new Snapshot(v);
+                latest = now;
+            }
+            long at = dueAt(changed);
+            if (at < 0) return;
+            log.ring.putDoubles(id, now.v, now.v.length, at);
+        }
+
+        /** How many poses the latest value has (0 before the first set). */
+        public int count() {
+            Snapshot s = latest;
+            return s == null ? 0 : s.v.length / 3;
+        }
+
+        /**
+         * Copies the latest value into {@code into} (x, y, heading for each pose, as many whole poses as fit) and
+         * returns how many poses it has; -1 before the first set. One consistent value even while the robot sets it.
+         */
+        public int copyLatest(double[] into) {
+            Snapshot s = latest;
+            if (s == null) return -1;
+            int n = Math.min(s.v.length, into == null ? 0 : into.length / 3 * 3);
+            if (n > 0) System.arraycopy(s.v, 0, into, 0, n);
+            return s.v.length / 3;
+        }
+
+        @Override public boolean hasValue() { return latest != null; }
+
+        /** {@code x;y;heading} for each pose, separated by {@code |} ("" for none). */
+        @Override public String latestText() {
+            Snapshot s = latest;
+            if (s == null) return "";
+            String t = s.text;
+            if (t == null) {
+                StringBuilder b = new StringBuilder(s.v.length * 8);
+                for (int i = 0; i < s.v.length; i += 3) {
+                    if (i > 0) b.append('|');
+                    b.append(s.v[i]).append(';').append(s.v[i + 1]).append(';').append(s.v[i + 2]);
+                }
+                t = b.toString();
+                s.text = t;
+            }
+            return t;
+        }
+    }
+
+    /** A number the live dashboard can change; see {@link MatchLog#tunable}. {@link Command} is the other kind. */
+    public static class Tunable extends Channel {
         public enum Result { OK, READONLY, OUT_OF_RANGE }
+
+        /** {@link #kind()} of an ordinary tunable and of a {@link Command}. */
+        public static final String NUMBER = "number", COMMAND = "command";
 
         final double min, max;
         private final DoubleSupplier getter;
-        private final DoubleConsumer setter;
+        final DoubleConsumer setter;
+        double initial = Double.NaN;
+        private long lastBits;
 
-        Tunable(MatchLog log, String name, String unit, double min, double max, DoubleSupplier getter, DoubleConsumer setter) {
-            super(log, name, WpiLogWriter.DOUBLE, unit, Policy.ON_CHANGE);
+        Tunable(MatchLog log, String name, String unit, Policy policy, double min, double max, DoubleSupplier getter,
+                DoubleConsumer setter) {
+            super(log, name, WpiLogWriter.DOUBLE, unit, policy);
             this.min = min;
             this.max = max;
             this.getter = getter;
@@ -843,15 +1130,25 @@ public final class MatchLog implements Closeable {
         public double min() { return min; }
         public double max() { return max; }
         public double get() { return getter.getAsDouble(); }
+        /** The value when it was declared (NaN for a {@link Command}: it has none until the first {@code SET}). */
+        public double initial() { return initial; }
+        /** {@link #NUMBER} or {@link #COMMAND}. */
+        public String kind() { return NUMBER; }
 
         /** Changes the value if tuning is allowed and it is within limits; logs it and a Tune event. */
         public Result apply(double v) {
-            if (!log.tuningAllowed || log.closed) return Result.READONLY;
-            if (Double.isNaN(v) || v < min || v > max) return Result.OUT_OF_RANGE;
+            Result r = check(v);
+            if (r != Result.OK) return r;
             double was = get();
             setter.accept(v);
             record(v);
             log.event("Tune", name + " = " + v + " (was " + was + ")");
+            return Result.OK;
+        }
+
+        final Result check(double v) {
+            if (!log.tuningAllowed || log.closed) return Result.READONLY;
+            if (Double.isNaN(v) || v < min || v > max) return Result.OUT_OF_RANGE;
             return Result.OK;
         }
 
@@ -877,9 +1174,78 @@ public final class MatchLog implements Closeable {
             }
         }
 
-        private long lastBits;
-
         @Override public boolean hasValue() { return true; }
         @Override public String latestText() { return String.valueOf(get()); }
+    }
+
+    /**
+     * A tunable for values sent again and again (heartbeats, jog commands); see {@link MatchLog#command}. Its
+     * {@code SET}s are not logged one by one: "started" and "stopped" events, and the value at most once a second.
+     */
+    public static final class Command extends Tunable {
+        /** No {@code SET} for this long: the command has stopped. */
+        public static final long QUIET_NS = 1_000_000_000L;
+
+        private volatile double latest = Double.NaN;
+        private volatile boolean hasValue;
+        private boolean active, unwritten;                    // under this
+        private long lastSetNs;                               // under this
+
+        Command(MatchLog log, String name, String unit, double min, double max, DoubleConsumer setter) {
+            super(log, name, unit, Policy.maxHz(1), min, max, null, setter);
+        }
+
+        @Override public String kind() { return COMMAND; }
+
+        /** The last value applied (NaN before the first). */
+        @Override public double get() { return latest; }
+
+        /** Whether a {@code SET} came in the last second. */
+        public synchronized boolean active() { return active; }
+
+        /** Runs the setter; the first after a quiet second logs "started". Not logged as a Tune, not pushed. */
+        @Override public Result apply(double v) {
+            Result r = check(v);
+            if (r != Result.OK) return r;
+            setter.accept(v);
+            synchronized (this) {                            // events in here keep started/stopped in order
+                latest = v;
+                hasValue = true;
+                lastSetNs = System.nanoTime();
+                if (!active) {
+                    active = true;
+                    log.event("Command " + name, "started");
+                }
+                long at = dueAt(true);                        // at most once a second (Policy.maxHz(1))
+                unwritten = at < 0;
+                if (at >= 0) log.ring.putDouble(id, v, at);
+            }
+            return Result.OK;
+        }
+
+        /** Nothing to do: a command's value comes only from {@code SET}. */
+        @Override public void sync() {}
+
+        /** Ends it if no {@code SET} came for {@link #QUIET_NS} before {@code nowNanos}. */
+        void stopIfQuiet(long nowNanos) {
+            stop(nowNanos, true);
+        }
+
+        /** Ends it now if active (at close). */
+        void stopNow() {
+            stop(0, false);
+        }
+
+        /** The last value (if the rate limit held it back), then "stopped". */
+        private synchronized void stop(long nowNanos, boolean onlyIfQuiet) {
+            if (!active || (onlyIfQuiet && nowNanos - lastSetNs < QUIET_NS)) return;
+            active = false;
+            if (unwritten && !log.closed) log.ring.putDouble(id, latest, System.nanoTime());
+            unwritten = false;
+            log.event("Command " + name, "stopped");
+        }
+
+        @Override public boolean hasValue() { return hasValue; }
+        @Override public String latestText() { return hasValue ? String.valueOf(latest) : ""; }
     }
 }

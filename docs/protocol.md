@@ -21,12 +21,13 @@ Protocol version 2 (the YAML-schema `DiagServer`, `SchemaDiagBus`) is documented
 4. [Robot to client](#robot-to-client)
 5. [DESCRIBE](#describe)
 6. [DATA](#data)
-7. [Errors](#errors)
-8. [Logs over the link](#logs-over-the-link)
-9. [Slow clients](#slow-clients)
-10. [Examples](#examples)
-11. [Changes from version 2](#changes-from-version-2)
-12. [AdvantageScope (RLOG)](#advantagescope-rlog)
+7. [Events the log adds](#events-the-log-adds)
+8. [Errors](#errors)
+9. [Logs over the link](#logs-over-the-link)
+10. [Slow clients](#slow-clients)
+11. [Examples](#examples)
+12. [Changes from version 2](#changes-from-version-2)
+13. [AdvantageScope (RLOG)](#advantagescope-rlog)
 
 ## Connection
 
@@ -74,7 +75,7 @@ Protocol version 2 (the YAML-schema `DiagServer`, `SchemaDiagBus`) is documented
 | `SUB ALL [rate=N]` | `OK` | `DATA` with every channel, in `DESCRIBE` order. |
 | `SUB name1,name2,... [rate=N]` | `OK` | `DATA` with these channels, in this order. |
 | `SUB NONE` | `OK` | Stops `DATA`. |
-| `SET name=value` | `OK`, or `ERR unknown`, `ERR invalid`, `ERR range`, `ERR readonly` | Changes a tunable. |
+| `SET name=value` | `OK`, or `ERR unknown`, `ERR invalid`, `ERR range`, `ERR readonly` | Changes a tunable (or sends a command). |
 | `LOGS` | `LOGLIST [json]` | The robot's match logs. |
 | `GETLOG name` | `LOGDATA name size` + `size` bytes, or `ERR invalid`, `ERR unknown`, `ERR io` | Downloads one log. |
 | `DELLOG name` | `OK`, or `ERR invalid`, `ERR unknown`, `ERR busy`, `ERR io` | Deletes one finished log. |
@@ -126,14 +127,32 @@ SET /Shooter/P=0.012
   `Tune: <name> = <value> (was <old>)` event. Every client that sent `HOWDY`, including this one, then gets
   `TUNE <name>=<value>` and that `EVENT`, after this `OK`.
 
+### Commands
+
+A tunable with `"kind": "command"` (`MatchLog.command(...)`) is for values a client sends again and again:
+a lab test's heartbeat, a jog speed, a motor power held while a button is down. `SET` works exactly as
+above (the same checks, replies and order) and runs the OpMode's setter, but:
+
+- the `SET` is **not** logged as a change and there is **no** `TUNE` and no `Tune:` event;
+- the first `SET` logs the event `Command <name>: started` (pushed as `EVENT` like any event);
+- once no `SET` has come for **1 s** the log gets `Command <name>: stopped` (checked on the robot's
+  log thread about every 100 ms, so 1.0–1.1 s after the last `SET`; also at STOP if it is still running);
+- the channel `<name>` (in `channels`, policy `max 1 Hz`) records the value at most once a second, and
+  the last value before `stopped`.
+
+So a client sending a heartbeat 10 times a second for a minute makes two events and about 60 values,
+not 600 `Tune:` events. A command has no value until its first `SET`: `initial` is always `null` and
+`value` is `null` until then (its `DATA` column is empty). To keep a command running, send it at least
+twice a second.
+
 ## Robot to client
 
 | Line | When |
 | --- | --- |
 | `DESCRIBE {json}` | Reply to `HOWDY`, and pushed whenever the description changes (new `revision`) |
 | `DATA t,v1,v2,...` | At the subscribed rate, see [DATA](#data) |
-| `EVENT t text` | Something the OpMode logged on `/Events` (`log.event(tag, message)`, START, STOP, Tune) |
-| `TUNE name=value` | A tunable's value changed (a `SET` from any client, or the robot code itself via `Tunable.sync()`) |
+| `EVENT t text` | Something logged on `/Events`: the OpMode's `log.event(tag, message)`, START, STOP, Tune, a command started or stopped, an SDK warning or error (see [Events the log adds](#events-the-log-adds)) |
+| `TUNE name=value` | A tunable's value changed (a `SET` from any client, or the robot code itself via `Tunable.sync()`); never for a command |
 | `RUN {"opMode":"...","phase":"..."}` | `/Robot/Phase` changed: `RUN` at START, `STOP` at the end, or a phase the code set with `log.phase(...)` |
 | `DROPPED n` | This client missed `n` `DATA`/`EVENT` lines because it fell behind |
 | `OK`, `ERR code text`, `LOGLIST`, `LOGDATA`, `PONG` | Replies |
@@ -178,10 +197,13 @@ A change of a value (a tunable, the phase) does not change the revision: `TUNE` 
     {"name": "/Turret/AngleDeg", "type": "double", "unit": "deg", "group": "Turret", "policy": "every loop"},
     {"name": "/Shot/Ready", "type": "boolean", "unit": "", "group": "Shot", "policy": "on change"},
     {"name": "/Odometry/Robot", "type": "struct:Pose2d", "unit": "m", "group": "Odometry", "policy": "every loop"},
-    {"name": "/Shooter/P", "type": "double", "unit": "", "group": "Shooter", "policy": "on change"}
+    {"name": "/Auto/Path", "type": "struct:Pose2d[]", "unit": "m", "group": "Auto", "policy": "on change"},
+    {"name": "/Shooter/P", "type": "double", "unit": "", "group": "Shooter", "policy": "on change"},
+    {"name": "/Lab/Heartbeat", "type": "double", "unit": "", "group": "Lab", "policy": "max 1 Hz"}
   ],
   "tunables": [
-    {"name": "/Shooter/P", "type": "double", "unit": "", "min": 0, "max": 1, "value": 0.012, "readonly": false}
+    {"name": "/Shooter/P", "kind": "number", "type": "double", "unit": "", "min": 0, "max": 1, "initial": 0.01, "value": 0.012, "readonly": false},
+    {"name": "/Lab/Heartbeat", "kind": "command", "type": "double", "unit": "", "min": 0, "max": 1000000000, "initial": null, "value": null, "readonly": false}
   ],
   "cameras": [
     {"kind": "limelight", "preview_port": 5800, "record_port": 5802}
@@ -204,17 +226,20 @@ A change of a value (a tunable, the phase) does not change the revision: `TUNE` 
 | `run.started` | When the log opened (ISO 8601 with offset) |
 | `run.file` | The log's file name, usable with `GETLOG` |
 | `channels` | Every channel in declaration order, tunables included; this is the `SUB ALL` column order |
-| `channels[].type` | The WPILOG type: `double`, `boolean`, `int64`, `string` or `struct:Pose2d` |
+| `channels[].type` | The WPILOG type: `double`, `boolean`, `int64`, `string`, `struct:Pose2d` or `struct:Pose2d[]` |
 | `channels[].unit` | Free text (`deg`, `in`, `m` for poses), `""` if none |
 | `channels[].group` | The first part of the name (`/Turret/AngleDeg` is in `Turret`); `""` for a name with no `/` inside. Dashboards draw one chart per group by default |
 | `channels[].policy` | When the file gets a value: `every loop`, `on change` or `max N Hz`. Live `DATA` is sampled regardless |
-| `tunables` | The live-editable numbers, in declaration order |
+| `tunables` | The live-editable numbers and the commands, in declaration order (each is also in `channels`) |
+| `tunables[].kind` | `number` (an ordinary tunable: every change logged and pushed as `TUNE`) or `command` (see [Commands](#commands)) |
 | `tunables[].min`, `max` | Inclusive limits (`null` for an infinite limit) |
-| `tunables[].value` | The value when this `DESCRIBE` was made; later changes come as `TUNE` |
+| `tunables[].initial` | The value when the OpMode declared it (its starting value: a dashboard's "reset"); `null` for a command |
+| `tunables[].value` | The value when this `DESCRIBE` was made; later changes come as `TUNE` (`null` for a command before its first `SET`) |
 | `tunables[].readonly` | `true` when `SET` would answer `ERR readonly` (grey the editor) |
 | `cameras` | Camera tunnels running on the robot (`LimelightTunnelManager`); connect to those ports on the robot's address |
 
-`/Events` is not a channel: events arrive as `EVENT`. The `/Metadata/*`, `/Logger/*`, `/DriverStation/*`
+`/Events` is not a channel: events arrive as `EVENT`. `/Robot/SdkWarning` and `/Robot/SdkError` are ordinary
+`string` channels, but the log declares them itself at the first SDK warning or error (a new `DESCRIBE`). The `/Metadata/*`, `/Logger/*`, `/DriverStation/*`
 and `/SystemStats/*` entries of the file are not channels either (the phase and the run information cover
 them live).
 
@@ -239,9 +264,33 @@ DATA 12873400,RUN,41.5,true,1.2192;0.6096;1.5707963267948966,0.012
 | `int64` | Decimal, e.g. `-3` |
 | `string` | The text with each `,` replaced by `;` and each CR or LF by a space |
 | `struct:Pose2d` | `x;y;heading`: meters, meters, radians (counter-clockwise), each as a double |
+| `struct:Pose2d[]` | The poses separated by `\|`, each `x;y;heading` as above: `1.0;0.0;0.5\|2.5;-1.0;3.14159`. One pose is just `x;y;heading`; an empty array is an empty field, like no value |
 | any | Empty when the channel has no value yet or the name isn't in the current log |
 
-Split a DATA line at commas: there are always exactly 1 + (number of columns) fields.
+Split a DATA line at commas: there are always exactly 1 + (number of columns) fields. A pose array is sent
+whole in every `DATA` line (about 50 bytes per pose): subscribe to a long one at a low rate, or leave it out of
+a fast `SUB`.
+
+## Events the log adds
+
+Besides the OpMode's own `log.event(tag, message)`, `/Events` (and so `EVENT`) gets:
+
+| Text | When |
+| --- | --- |
+| `START` | The OpMode's START |
+| `STOP: <totals>; <tunable> = <value>; ...` | At STOP: values, drops, queue peak, cost per value, each `number` tunable's final value |
+| `Tune: <name> = <value> (was <old>)` | An accepted `SET` of a `number` tunable |
+| `Command <name>: started`, `Command <name>: stopped` | See [Commands](#commands) |
+| `SDK warning: <text>`, `SDK warning cleared` | The SDK's global warning (what the Driver Station shows in yellow) changed |
+| `SDK error: <text>` | The SDK's global error (the Driver Station's red message) changed to a new text |
+
+The SDK status is polled about once a second on the log's own background thread, never in the robot loop,
+whether or not the live server is on, and once more at STOP. Its text is also on the channels
+`/Robot/SdkWarning` and `/Robot/SdkError` (written when it changes, `""` when it clears; there is no
+"SDK error cleared" event). **An OpMode crash is an SDK error**: an uncaught exception in the OpMode is
+logged at STOP as `SDK error: User code threw an uncaught exception: <exception>`, the words the Driver Station
+shows. (SDK 11.1 sends a crash to the Driver Station as a stack trace rather than as its global error, so
+diaglib reads the exception from the stopped OpMode itself.)
 
 ## Errors
 
@@ -323,7 +372,7 @@ Connecting during INIT, then START:
 
 ```text
 > HOWDY
-< DESCRIBE {"protocol_version":3,"diaglib":"1.0.0-dev","revision":3,"max_rate_hz":100,"run":{"opMode":"Qual2 TeleOp","alliance":"RED","build":"b42","phase":"INIT","started":"2026-12-20T14:03:11.250-0800","file":"2026_12_20__14_03_11__Qual2_TeleOp.wpilog"},"channels":[{"name":"/Robot/Phase","type":"string","unit":"","group":"Robot","policy":"on change"},{"name":"/Turret/AngleDeg","type":"double","unit":"deg","group":"Turret","policy":"every loop"},{"name":"/Shooter/P","type":"double","unit":"","group":"Shooter","policy":"on change"}],"tunables":[{"name":"/Shooter/P","type":"double","unit":"","min":0,"max":1,"value":0.01,"readonly":false}],"cameras":[]}
+< DESCRIBE {"protocol_version":3,"diaglib":"1.0.0-dev","revision":3,"max_rate_hz":100,"run":{"opMode":"Qual2 TeleOp","alliance":"RED","build":"b42","phase":"INIT","started":"2026-12-20T14:03:11.250-0800","file":"2026_12_20__14_03_11__Qual2_TeleOp.wpilog"},"channels":[{"name":"/Robot/Phase","type":"string","unit":"","group":"Robot","policy":"on change"},{"name":"/Turret/AngleDeg","type":"double","unit":"deg","group":"Turret","policy":"every loop"},{"name":"/Shooter/P","type":"double","unit":"","group":"Shooter","policy":"on change"}],"tunables":[{"name":"/Shooter/P","kind":"number","type":"double","unit":"","min":0,"max":1,"initial":0.01,"value":0.01,"readonly":false}],"cameras":[]}
 > SUB ALL rate=50
 < OK
 < DATA 2410000,INIT,0.0,0.01
@@ -346,6 +395,20 @@ Tuning:
 < ERR unknown /Shooter/Q
 > SET /Shooter/P=fast
 < ERR invalid not a number: fast
+```
+
+A command (a heartbeat every 100 ms, then nothing):
+
+```text
+> SET /Lab/Heartbeat=1
+< OK
+< EVENT 7000120 Command /Lab/Heartbeat: started
+> SET /Lab/Heartbeat=2
+< OK
+> SET /Lab/Heartbeat=3
+< OK
+  (no more SETs)
+< EVENT 8090332 Command /Lab/Heartbeat: stopped
 ```
 
 STOP, then the next OpMode (the subscription carries over):
@@ -403,7 +466,9 @@ AdvantageScope's `RLOGServerSource.ts`/`RLOGDecoder.ts`; `RlogEncoder` and the R
   a 4-byte heartbeat every 500 ms and is disconnected after 3 s without one.
 - The first frame is the revision (2), a timestamp, every key (ID, name, WPILOG type) and every current value;
   then one frame of changes per cycle (50 Hz), and each event as its own cycle at its own time.
-- Keys, types and times are the WPILOG file's (times in seconds since the log opened).
+- Keys, types and times are the WPILOG file's (times in seconds since the log opened). Pose arrays are
+  `struct:Pose2d[]`: the Pose2d structs back to back, at most 1365 poses (RLOG's 32767-byte value limit; a
+  longer array is cut to whole poses). A command's value is sent once it has one.
 - It shares the hub, the switch ("Enable DiagServer") and the no-loop-cost rule with protocol 3, and only
   sends: tunables are changed with `SET` here.
 - A connection shows one log; at the next log the robot closes it and AdvantageScope reconnects.

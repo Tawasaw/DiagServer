@@ -101,6 +101,40 @@ public final class WpiLogWriterTest {
         return out.toByteArray();
     }
 
+    /**
+     * A {@code struct:Pose2d[]} record: WPILib's StructArrayLogEntry and AdvantageKit write the Pose2d structs
+     * (x, y, rotation: three little-endian doubles) back to back, and AdvantageScope splits the payload by the
+     * schema's 24 bytes. Checked byte for byte, then through MatchLog.
+     */
+    @Test public void poseArrayRecordsAreThePose2dStructsBackToBack() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        WpiLogWriter w = new WpiLogWriter(out, "");
+        int id = w.startEntry("/Auto/Path", MatchLog.POSES_TYPE, "", 0);
+        int at = out.size();
+        w.appendDoubles(id, new double[] {1.0, 2.0, 0.5, -1.0, 0.0, 3.0}, 6, 20_000);
+        byte[] want = b(0x10, 1, 48, 0x20, 0x4e,                       // id 1, size 48, timestamp 20000 (2 bytes)
+                0, 0, 0, 0, 0, 0, 0xf0, 0x3f,                           // x 1.0
+                0, 0, 0, 0, 0, 0, 0x00, 0x40,                           // y 2.0
+                0, 0, 0, 0, 0, 0, 0xe0, 0x3f,                           // heading 0.5
+                0, 0, 0, 0, 0, 0, 0xf0, 0xbf,                           // x -1.0
+                0, 0, 0, 0, 0, 0, 0x00, 0x00,                           // y 0.0
+                0, 0, 0, 0, 0, 0, 0x08, 0x40);                          // heading 3.0
+        assertArrayEquals(want, tail(out, at));
+
+        File dir = Files.createTempDirectory("poses").toFile();
+        MatchLog log = MatchLog.open(dir, "Golden", RunInfo.empty());
+        log.poses("/Auto/Path").set(new double[] {1, -1}, new double[] {2, 0}, new double[] {0.5, 3}, 2);
+        log.close();
+        WpiLogTestReader r = new WpiLogTestReader(log.file().toPath());
+        WpiLogTestReader.Record rec = r.only("/Auto/Path");
+        assertEquals("struct:Pose2d[]", rec.entry.type);
+        assertArrayEquals(Arrays.copyOfRange(want, 5, want.length), rec.payload);
+        assertEquals("Translation2d translation;Rotation2d rotation", r.only("/.schema/struct:Pose2d").asString());
+        assertTrue(r.entries.get("/.schema/struct:Pose2d").id < rec.entry.id);
+        for (File f : dir.listFiles()) f.delete();
+        dir.delete();
+    }
+
     @Test public void goldenFileIsUnchanged() throws Exception {
         byte[] now = allTypes();
         String write = System.getProperty("diaglib.writeGolden");

@@ -16,8 +16,9 @@ import java.util.Map;
  *
  * <p>Times are the log's own clock: seconds since it opened, the file's microseconds / 1e6, so a live trace
  * and the downloaded file line up. Values are WPILOG's: {@code double}, {@code boolean}, {@code int64},
- * {@code string}, and {@code struct:Pose2d} (three little-endian doubles, WPILib's struct layout) with its
- * schemas as {@code /.schema/struct:*} fields of type {@code structschema}, as AdvantageKit sends them.
+ * {@code string}, {@code struct:Pose2d} (three little-endian doubles, WPILib's struct layout) and
+ * {@code struct:Pose2d[]} (those back to back, at most {@link #MAX_POSES}) with the schemas as
+ * {@code /.schema/struct:*} fields of type {@code structschema}, as AdvantageKit sends them.
  *
  * <p>The keys are the file's: every channel, {@code /Events} (each event as its own cycle at its own time),
  * {@code /Metadata/*}, and {@code /DriverStation/Enabled}, {@code /DriverStation/Autonomous},
@@ -31,6 +32,8 @@ final class RlogEncoder {
     static final byte TIMESTAMP = 0, KEY = 1, FIELD = 2;
     /** AdvantageScope reads lengths and key IDs as signed 16-bit numbers. */
     static final int MAX_BYTES = Short.MAX_VALUE, MAX_KEYS = Short.MAX_VALUE + 1;
+    /** The most poses of a {@code struct:Pose2d[]} that fit in one value (24 bytes each). */
+    static final int MAX_POSES = MAX_BYTES / 24;
     static final String SCHEMA_TYPE = "structschema", SCHEMA_PREFIX = "/.schema/struct:";
     static final long EPOCH_EVERY_NS = 1_000_000_000L;
     /** Events kept for the next cycle; more are dropped (and counted). */
@@ -99,7 +102,8 @@ final class RlogEncoder {
     private void channels(List<MatchLog.Channel> list) {
         for (; channelsSeen < list.size(); channelsSeen++) {
             MatchLog.Channel c = list.get(channelsSeen);
-            if (MatchLog.POSE_TYPE.equals(c.type()) && !posesSeen) {
+            boolean pose = MatchLog.POSE_TYPE.equals(c.type()) || MatchLog.POSES_TYPE.equals(c.type());
+            if (pose && !posesSeen) {
                 posesSeen = true;                                       // the schemas first, nested types first
                 fields.add(new Constant(SCHEMA_PREFIX + "Translation2d", SCHEMA_TYPE, utf8("double x;double y")));
                 fields.add(new Constant(SCHEMA_PREFIX + "Rotation2d", SCHEMA_TYPE, utf8("double value")));
@@ -252,6 +256,7 @@ final class RlogEncoder {
             final MatchLog.Tunable t = (MatchLog.Tunable) c;
             return new Field(c.name(), "double") {
                 @Override int sample(byte[] s, long now) {
+                    if (!t.hasValue()) return -1;                       // a command before its first SET
                     putLong(s, 0, Double.doubleToLongBits(t.get()));
                     return 8;
                 }
@@ -296,6 +301,25 @@ final class RlogEncoder {
                     putLongLE(s, 8, Double.doubleToLongBits(p.y()));
                     putLongLE(s, 16, Double.doubleToLongBits(p.heading()));
                     return 24;
+                }
+            };
+        }
+        if (c instanceof MatchLog.Poses) {
+            final MatchLog.Poses p = (MatchLog.Poses) c;
+            return new Field(c.name(), MatchLog.POSES_TYPE) {
+                private double[] v = new double[3 * 16];
+
+                @Override int sample(byte[] s, long now) {
+                    int n = p.copyLatest(v);
+                    if (n < 0) return -1;
+                    if (3 * n > v.length) {
+                        v = new double[3 * n];
+                        n = p.copyLatest(v);                            // it may have changed meanwhile
+                        if (3 * n > v.length) n = v.length / 3;
+                    }
+                    n = Math.min(n, MAX_POSES);                         // RLOG's length limit: whole poses only
+                    for (int i = 0; i < 3 * n; i++) putLongLE(s, 8 * i, Double.doubleToLongBits(v[i]));
+                    return 24 * n;
                 }
             };
         }

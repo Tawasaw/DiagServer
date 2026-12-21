@@ -112,16 +112,72 @@ public final class MatchLogTest {
         assertEquals("double value", r.only("/.schema/struct:Rotation2d").asString());
     }
 
+    @Test public void poseArraysArePose2dStructsBackToBackWrittenWhenTheyChange() throws Exception {
+        MatchLog log = open();
+        log.pose("/Odometry/Robot");
+        MatchLog.Poses path = log.poses("/Auto/Path");                    // the schemas are still written once
+        assertEquals("struct:Pose2d[]", path.type());
+        assertEquals("on change", path.policy().toString());
+        double[] x = {100, 0, 7}, y = {50, -10, 7}, h = {Math.PI, 0.25, 7};
+        path.setInches(x, y, h, 2);                                      // the first 2 only
+        x[0] = 999;                                                      // the caller may reuse its arrays:
+        double[] latest = new double[6];
+        assertEquals(2, path.copyLatest(latest));
+        assertEquals(2.54, latest[0], 1e-12);                            // the log kept its own copy
+        x[0] = 100;
+        path.setInches(x, y, h, 2);                                      // same contents: not written
+        assertEquals(2, path.count());
+        x[1] = 1;
+        path.setInches(x, y, h, 2);
+        path.set(x, y, h, 99);                                           // count beyond the arrays: all 3
+        path.set(null, y, h, 2);                                         // nothing
+        double[] copy = new double[6];
+        assertEquals(0, path.copyLatest(copy));
+        log.close();
+        WpiLogTestReader r = read(log);
+        List<WpiLogTestReader.Record> rec = r.named("/Auto/Path");
+        assertEquals("struct:Pose2d[]", rec.get(0).entry.type);
+        assertEquals("{\"unit\":\"m\",\"policy\":\"on change\"}", rec.get(0).entry.metadata);
+        assertEquals(4, rec.size());
+        assertEquals(48, rec.get(0).payload.length);
+        assertEquals(2.54, rec.get(0).asDouble(0), 1e-12);
+        assertEquals(1.27, rec.get(0).asDouble(1), 1e-12);
+        assertEquals(Math.PI, rec.get(0).asDouble(2), 0);
+        assertEquals(0, rec.get(0).asDouble(3), 0);
+        assertEquals(-0.254, rec.get(0).asDouble(4), 1e-12);
+        assertEquals(0.25, rec.get(0).asDouble(5), 0);
+        assertEquals(0.0254, rec.get(1).asDouble(3), 1e-12);
+        assertEquals(72, rec.get(2).payload.length);
+        assertEquals(7, rec.get(2).asDouble(8), 0);                      // set() takes meters as they are
+        assertEquals(0, rec.get(3).payload.length);
+        assertEquals(1, r.named("/.schema/struct:Pose2d").size());
+    }
+
+    @Test public void poseArraysCanBeWrittenEveryLoop() throws Exception {
+        MatchLog log = open();
+        MatchLog.Poses seen = log.poses("/Vision/Seen", Policy.EVERY_LOOP);
+        double[] v = {1};
+        for (int i = 0; i < 5; i++) seen.set(v, v, v, 1);
+        double[] copy = new double[3];
+        assertEquals(1, seen.copyLatest(copy));
+        assertEquals("1.0;1.0;1.0", seen.latestText());
+        log.close();
+        assertEquals(5, read(log).named("/Vision/Seen").size());
+    }
+
     @Test public void tunablesAreReadOnlyUntilAllowedAndEveryChangeIsLogged() throws Exception {
         MatchLog log = open();
         final double[] p = {0.2};
         MatchLog.Tunable t = log.tunable("/Shooter/P", "", 0, 1, () -> p[0], v -> p[0] = v);
+        assertEquals(MatchLog.Tunable.NUMBER, t.kind());
+        assertEquals(0.2, t.initial(), 0);
         assertEquals(MatchLog.Tunable.Result.READONLY, t.apply(0.5));
         log.allowTuning(true);
         assertEquals(MatchLog.Tunable.Result.OUT_OF_RANGE, t.apply(1.5));
         assertEquals(MatchLog.Tunable.Result.OUT_OF_RANGE, t.apply(Double.NaN));
         assertEquals(MatchLog.Tunable.Result.OK, t.apply(0.5));
         assertEquals(0.5, p[0], 0);
+        assertEquals(0.2, t.initial(), 0);                              // the declared value stays
         p[0] = 0.7;                                     // the code changed it itself
         t.sync();
         t.sync();

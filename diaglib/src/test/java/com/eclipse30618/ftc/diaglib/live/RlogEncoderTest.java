@@ -111,6 +111,67 @@ public final class RlogEncoderTest {
         assertEquals("int64", d.typesByKey.get(MatchLog.EPOCH_TIME));
     }
 
+    @Test public void poseArraysAreStructPose2dArraysWithTheSchemas() {
+        open(RunInfo.of("RED", "b"));
+        MatchLog.Poses path = log.poses("/Auto/Path");
+        RlogEncoder e = new RlogEncoder(log);
+        e.cycle(at(1));
+        RlogTestDecoder d = decode(e.newcomer());
+        assertFalse(d.typesByKey.containsKey("/Auto/Path"));               // no value yet
+        assertEquals("Translation2d translation;Rotation2d rotation", d.schemas.get("Pose2d"));   // sent with the channel
+
+        double[] xs = new double[40], ys = new double[40], hs = new double[40];
+        for (int i = 0; i < 40; i++) {
+            xs[i] = i;
+            ys[i] = -i;
+            hs[i] = i / 10.0;
+        }
+        path.setInches(xs, ys, hs, 20);                                   // more than the encoder's first buffer
+        d.feed(RlogEncoder.frame(e.cycle(at(1.02))));
+        assertEquals("struct:Pose2d[]", d.typesByKey.get("/Auto/Path"));
+        assertTrue(d.idOf("/.schema/struct:Pose2d") < d.idOf("/Auto/Path"));
+        byte[] raw = (byte[]) d.lastValue("/Auto/Path");
+        assertEquals(20 * 24, raw.length);
+        ByteBuffer b = ByteBuffer.wrap(raw).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < 20; i++) {
+            assertEquals(i * 0.0254, b.getDouble(24 * i), 1e-12);
+            assertEquals(-i * 0.0254, b.getDouble(24 * i + 8), 1e-12);
+            assertEquals(i / 10.0, b.getDouble(24 * i + 16), 0);
+        }
+
+        int before = d.of("/Auto/Path").size();
+        path.setInches(xs, ys, hs, 20);                                   // same contents: not sent again
+        d.feed(RlogEncoder.frame(e.cycle(at(1.04))));
+        assertEquals(before, d.of("/Auto/Path").size());
+        path.set(null, null, null, 0);                                    // empty is a value of length 0
+        d.feed(RlogEncoder.frame(e.cycle(at(1.06))));
+        assertEquals(0, ((byte[]) d.lastValue("/Auto/Path")).length);
+    }
+
+    @Test public void aPoseArrayLongerThanRlogAllowsIsCutToWholePoses() {
+        open(RunInfo.of("RED", "b"));
+        int n = RlogEncoder.MAX_POSES + 10;
+        log.poses("/Vision/Seen").set(new double[n], new double[n], new double[n], n);
+        RlogEncoder e = new RlogEncoder(log);
+        e.cycle(at(1));
+        RlogTestDecoder d = decode(e.newcomer());
+        assertEquals(24 * RlogEncoder.MAX_POSES, ((byte[]) d.lastValue("/Vision/Seen")).length);
+    }
+
+    @Test public void aCommandHasNoValueUntilItsFirstSet() {
+        open(RunInfo.of("RED", "b"));
+        MatchLog.Command c = log.command("/Lab/Heartbeat", "", 0, 100, v -> { });
+        RlogEncoder e = new RlogEncoder(log);
+        e.cycle(at(1));
+        RlogTestDecoder d = decode(e.newcomer());
+        assertFalse(d.typesByKey.containsKey("/Lab/Heartbeat"));
+        log.allowTuning(true);
+        assertEquals(MatchLog.Tunable.Result.OK, c.apply(7));
+        d.feed(RlogEncoder.frame(e.cycle(at(1.02))));
+        assertEquals("double", d.typesByKey.get("/Lab/Heartbeat"));
+        assertEquals(7.0, (Double) d.lastValue("/Lab/Heartbeat"), 0);
+    }
+
     @Test public void unknownModeAndAllianceAreLeftOutAsInTheFile() {
         open(RunInfo.of("purple", "b"));
         RlogEncoder e = new RlogEncoder(log);
