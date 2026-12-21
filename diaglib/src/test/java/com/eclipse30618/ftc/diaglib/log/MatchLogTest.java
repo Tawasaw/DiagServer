@@ -193,6 +193,53 @@ public final class MatchLogTest {
         assertTrue(events.get(events.size() - 1).asString().endsWith("; /Shooter/P = 0.7"));
     }
 
+    @Test public void formatPrintsNumbersWithoutFloatNoise() {
+        assertEquals("0.05", MatchLog.format(0.0500030517578125));           // the Hub's 16.16: 3277/65536
+        assertEquals("12.2", MatchLog.format(12.199996948242188));           // 799539/65536
+        assertEquals("0.05", MatchLog.format(0.05f));                        // a float: 0.05000000074505806
+        assertEquals("2.95", MatchLog.format(2.95f));
+        assertEquals("12.2", MatchLog.format(12.2f));
+        assertEquals("4500", MatchLog.format(4500.0));                       // whole numbers: no ".0"
+        assertEquals("-3", MatchLog.format(-3.0));
+        assertEquals("0", MatchLog.format(0.0));
+        assertEquals("0", MatchLog.format(-0.0));
+        assertEquals("NaN", MatchLog.format(Double.NaN));
+        assertEquals("Infinity", MatchLog.format(Double.POSITIVE_INFINITY));
+        assertEquals("-Infinity", MatchLog.format(Double.NEGATIVE_INFINITY));
+        assertEquals("0.012", MatchLog.format(0.012));                       // a plain double: shortest round trip
+        assertEquals("1.00146", MatchLog.format(1.00146));
+        assertEquals("1.001460123", MatchLog.format(1.001460123));           // real digits stay
+        assertEquals("-0.25", MatchLog.format(-0.25));
+        assertEquals("0.3333333333333333", MatchLog.format(1.0 / 3));
+        assertEquals("0.30000000000000004", MatchLog.format(0.1 + 0.2));     // a double's own rounding is kept
+        assertEquals("0.0000123", MatchLog.format(0.0000123));               // plain, not 1.23E-5
+        assertEquals("0.00001526", MatchLog.format(0x1p-16));                // on the grid but tiny: not 0.00002
+        assertEquals("1.5E-8", MatchLog.format(1.5e-8));
+        assertEquals("123456789.123", MatchLog.format(123456789.123));
+        assertEquals("100000000000000000000", MatchLog.format(1e20));
+        for (double v : new double[] {0.012, 1.0 / 3, 0.1 + 0.2, 1.001460123, 1.5e-8, Math.PI, -1e-300, Double.MAX_VALUE}) {
+            assertEquals(v, Double.parseDouble(MatchLog.format(v)), 0);      // plain doubles round-trip exactly
+        }
+    }
+
+    @Test public void tuneEventsAndTheStopSummaryUseFormat() throws Exception {
+        MatchLog log = open();
+        final double[] f = {12.199996948242188}, rpm = {4400}, kp = {0.05f};
+        MatchLog.Tunable tf = log.tunable("/Shooter/F", "", 0, 100, () -> f[0], v -> f[0] = v);
+        MatchLog.Tunable tr = log.tunable("/Shooter/Rpm", "rpm", 0, 6000, () -> rpm[0], v -> rpm[0] = v);
+        log.tunable("/Shooter/P", "", 0, 1, () -> kp[0], v -> kp[0] = v);
+        log.allowTuning(true);
+        assertEquals(MatchLog.Tunable.Result.OK, tf.apply(12.5));
+        assertEquals(MatchLog.Tunable.Result.OK, tr.apply(4500));
+        f[0] = 0.0500030517578125;
+        log.close();
+        List<WpiLogTestReader.Record> events = read(log).named(MatchLog.EVENTS);
+        assertEquals("Tune: /Shooter/F = 12.5 (was 12.2)", events.get(0).asString());
+        assertEquals("Tune: /Shooter/Rpm = 4500 (was 4400)", events.get(1).asString());
+        String stop = events.get(events.size() - 1).asString();
+        assertTrue(stop, stop.endsWith("; /Shooter/F = 0.05; /Shooter/Rpm = 4500; /Shooter/P = 0.05"));
+    }
+
     @Test public void closeWritesThePhaseTotalsAndAStopEvent() throws Exception {
         MatchLog log = open();
         MatchLog.Number n = log.number("/x", "");

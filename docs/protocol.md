@@ -292,6 +292,12 @@ Besides the OpMode's own `log.event(tag, message)`, `/Events` (and so `EVENT`) g
 | `SDK warning: <text>`, `SDK warning cleared` | The SDK's global warning (what the Driver Station shows in yellow) changed |
 | `SDK error: <text>` | The SDK's global error (the Driver Station's red message) changed to a new text |
 
+Numbers in these texts (`Tune`, `STOP`) are written without float noise (`MatchLog.format`): a value that is
+exactly a `float`, or on the REV Hub's 16.16 fixed-point grid (multiples of 1/65536, how PIDF gains come
+back), is the shortest decimal it stands for (`0.0500030517578125` is `0.05`, `12.199996948242188` is `12.2`);
+any other double is its shortest round-trip form (`0.012`, `0.3333333333333333`); whole numbers have no
+`.0` (`4500`); `NaN`, `Infinity`, `-Infinity`. The file and the `TUNE` line keep the exact value.
+
 The SDK status is polled about once a second on the log's own background thread, never in the robot loop,
 whether or not the live server is on, and once more at STOP. Its text is also on the channels
 `/Robot/SdkWarning` and `/Robot/SdkError` (written when it changes, `""` when it clears; there is no

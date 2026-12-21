@@ -129,7 +129,8 @@ log.tunable("/Shooter/P", "", 0, 1, () -> shooterP, v -> shooterP = v);
 
 A tunable is a number a dashboard may change while the OpMode runs, within `[min, max]`. Its starting value
 and every change are logged (each change also as a `Tune: /Shooter/P = 0.015 (was 0.012)` event), and the
-final values are listed in the STOP event. Changes are accepted only while the live server is enabled; with
+final values are listed in the STOP event. Event text writes numbers without float noise
+(`MatchLog.format(v)`: `0.05`, not 0.0500030517578125; `4500`, not 4500.0); the file keeps the exact value. Changes are accepted only while the live server is enabled; with
 it off, tunables are read-only. Nothing is saved: write the values you like back into your code. If your code
 changes the value itself, call `tunable.sync()` to log it.
 

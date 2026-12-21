@@ -18,6 +18,9 @@ YAML-schema bus of 0.5 and protocol version 2 are gone.
 - **Display precision**: `decimals(n)` on numbers, poses, pose arrays, tunables and commands
   (`log.number("/Init/Pinpoint/YawScalar", "").decimals(6)`), a hint in the entry's metadata (`"decimals":6`)
   and in `DESCRIBE`'s `channels[]`; values are logged in full.
+- **`MatchLog.format(double)`**: numbers in event text (`Tune`, the STOP summary) without float noise:
+  floats and the REV Hub's 16.16 fixed-point values as the decimal they stand for (`0.05`, `12.2`), other
+  doubles as their shortest round-trip form, whole numbers without `.0`.
 - **Tunables** (`log.tunable(...)`): live-editable numbers with limits, every change logged; `initial` (the
   declared value) and `kind` in `DESCRIBE`.
 - **Commands** (`log.command(...)`): for values sent again and again (heartbeats, jogging); logged as
