@@ -17,34 +17,22 @@ Add the library dependency in `TeamCode/build.gradle`:
 
 ```gradle
 dependencies {
-    implementation "com.eclipse30618.ftc:diaglib:0.5.0"
+    implementation "com.eclipse30618.ftc:diaglib:1.0.0"
 }
 ```
 
-Put your schema at `TeamCode/src/main/assets/configs/diag_schema.yaml`.
-Gradle fetches the YAML parser as a dependency of `diaglib`. Both `.yaml` and
-`.yml` work. Existing grouped JSON schemas and inline JSON still work.
+Then open a match log in your OpMode; see [Match log](#match-log-wpilog-new-in-100-in-progress) and the
+[examples](#examples).
 
-Use the diagnostics bus from an OpMode:
+## Examples
 
-```java
-import com.eclipse30618.ftc.diaglib.DiagBus;
-import com.eclipse30618.ftc.diaglib.SchemaDiagBus;
+Copy a file into `TeamCode/src/main/java/org/firstinspires/ftc/teamcode/`; no other file is needed.
 
-DiagBus diagBus = new SchemaDiagBus(hardwareMap, "configs/diag_schema.yaml");
-diagBus.start();
-final long runId = System.currentTimeMillis() / 1000L;
-
-diagBus.begin();
-diagBus.put("run_id", runId);
-diagBus.put("robot_ts_ms", System.currentTimeMillis());
-diagBus.put("front_left_power", frontLeft.getPower(), "%.3f");
-diagBus.publish();
-```
-
-Live config setters are applied from the diagnostics socket thread. If the robot
-loop reads the same values, store them in `volatile` fields, synchronized accessors,
-or atomic holders.
+| OpMode | What it shows |
+| --- | --- |
+| [LedColorTest.java](examples/LedColorTest.java) | A tunable: change a goBILDA RGB light's color from the dashboard |
+| [LimelightTest.java](examples/LimelightTest.java) | The Limelight tunnels (web UI and preview over Wi-Fi) and target offsets as channels |
+| [LoggedTeleOp.java](examples/LoggedTeleOp.java) | Channels of each kind and policy, an event, and a command (a dead-man jog) |
 
 ## Project Layout
 
@@ -62,7 +50,7 @@ examples/  Copyable FTC OpMode examples
 (annotated preview), 5801 (GUI), **5802 (raw MJPEG)**, 5805 (websocket),
 and 5807 (HTTP API) to the USB camera at `172.29.0.1`. Raw-video forwarding
 is available starting with **diaglib 0.1.3**. Start and close the manager
-with the OpMode lifecycle as shown in [LimelightTest_diag.java](examples/LimelightTest_diag.java).
+with the OpMode lifecycle as shown in [LimelightTest.java](examples/LimelightTest.java).
 Port 5800 is shared with AdvantageScope's RLOG server (see
 [AdvantageScope live](#advantagescope-live-rlog)); the Limelight web UI's
 picture (5801) and dashboard previews on 5800 work as before.
@@ -75,88 +63,6 @@ background threads; FFmpeg and recording storage run on the laptop. Two
 active streams consume additional USB/Wi-Fi bandwidth and Control Hub
 resources. Measure robot loop timing and result age on the physical robot.
 Starting the manager alone does not request camera frames: clients must connect.
-
-## Grouped diagnostics schema
-
-Each entry under `groups` defines a group and its `fields`. A group creates a
-graph by default. Set `graph: false` to keep its fields in telemetry and CSV while
-skipping the graph. The optional `title` labels the graph.
-
-Field types default to `double` and units default to an empty string. Supported
-types are `double`, `long`, and `string`. Use `{}` for a field with defaults
-or `{ref: true}` to reuse a field defined in another group. Each field has one
-definition, which may come after its references. Graph and series order follow
-the order of groups and fields in the file. YAML mapping keys must be unique.
-YAML aliases for mappings and lists are unsupported.
-
-## Student examples
-
-Copy the Java file to `TeamCode/src/main/java/org/firstinspires/ftc/teamcode/`
-and its matching YAML file to `TeamCode/src/main/assets/configs/`.
-
-Each example sets `run_id` once per OpMode and sends it with every telemetry
-frame. Both dashboards use changes in `run_id` to start a new CSV and associate
-camera recordings with the run. Keep it in the `metadata` group with
-`graph: false` so it is logged without being plotted.
-
-| OpMode | YAML schema | What to try |
-| --- | --- | --- |
-| [LedColorTest_diag.java](examples/LedColorTest_diag.java) | [led_color_test_diag.yaml](examples/led_color_test_diag.yaml) | Use `SchemaDiagBus` to publish LED position and tune it live. |
-| [ExampleSchemaDiagService.java](examples/ExampleSchemaDiagService.java) | [diag_schema_example.yaml](examples/diag_schema_example.yaml) | Use `SchemaDiagService` to publish gamepad 1's left stick X position. |
-| [ExampleDiagTelemetryWrapper.java](examples/ExampleDiagTelemetryWrapper.java) | [diag_schema_example.yaml](examples/diag_schema_example.yaml) | Use `DiagTelemetry` to send the same values to the Driver Station and to diagnostics. |
-| [LimelightTest_diag.java](examples/LimelightTest_diag.java) | [limelight_test_diag.yaml](examples/limelight_test_diag.yaml) | Open the camera preview and graph Limelight target offsets. |
-
-Build and install the robot app, select the OpMode, and press INIT, then START.
-Connect the laptop to the robot Wi-Fi, open EclipseDashboard, and connect to
-the robot IP on TCP port **5599**. EclipseDashboard loads the schema information
-from the robot.
-
-Laptop tools: **EclipseDashboard** is the dashboard, live (protocol 3, TCP 5599)
-and for match logs. **AdvantageScope** opens the `.wpilog` files and shows the
-robot live over [RLOG](#advantagescope-live-rlog). The Python DiagDashboard is
-retired (its repo is archived).
-
-### RGB LED live tuning
-
-Configure the goBILDA RGB Indicator Light as a standard **Servo** named
-**rgb_indicator** on its hub servo port. Select **LED Color Test Diag** in
-**Student**. After START, change **diag_ledcolor** in the dashboard tuning
-controls and watch the **ledcolor** graph. No gamepad is needed.
-
-| Position | Color |
-| --- | --- |
-| 0.000 | Off |
-| 0.278 | Red |
-| 0.500 | Green (default) |
-| 0.611 | Blue |
-| 1.000 | White |
-
-`registerDouble()` rejects values outside 0–1. `diag_ledcolor` is `volatile` because
-the diagnostics connection thread changes it while the OpMode reads it. The loop
-uses a local copy so the LED command and published value match. The graph shows
-the commanded position. STOP closes diagnostics.
-
-### Limelight camera preview and target offsets
-
-Connect the Limelight 3A to the Control Hub over USB and name it **limelight**
-in the FTC hardware configuration. Select a targeting pipeline in the
-Limelight web UI. Select **Limelight Test Diag** in **Student** and press INIT.
-Connect EclipseDashboard and open **Camera** for the preview. Press START to
-see connection status and target detection. The horizontal and vertical
-offsets appear when the camera reports a fresh, valid target.
-
-## Dashboard discovery
-
-This section is protocol version 2 (`DiagServer`, `SchemaDiagBus`); see
-[Live server (protocol 3)](#live-server-protocol-3) for the new one.
-
-Send `HOWDY` before subscribing. The reply is one `DESCRIBE ` line containing
-JSON with protocol_version 2, max_rate_hz, fields in SUB ALL order, graphs,
-registered controls, and cameras. Graph titles come from existing groups.
-Groups with graph set to false still contribute telemetry fields. Controls
-come from the running config registry. To advertise camera endpoints, pass
-the OpMode's LimelightTunnelManager as the third argument to SchemaDiagBus.
-Both ports use the diagnostics host. Legacy HELLO and FIELDS remain supported.
 
 ## Match log (WPILOG, new in 1.0.0, in progress)
 
@@ -211,7 +117,7 @@ Download logs with `adb pull /sdcard/FIRST/diaglib/logs ./logs`, or over Wi-Fi w
 
 Try it from a terminal on the robot's Wi-Fi: `nc 192.168.43.1 5599`, then type `HOWDY`, `SUB ALL rate=5`, `LOGS`.
 
-The protocol-2 classes (`DiagServer`, `SchemaDiagBus`, `MatchCsvBus`) still work for now and use the same port. Only one server can hold 5599: while the live server is enabled, a protocol-2 OpMode can't listen (it doesn't fail, it just has no clients), and if a protocol-2 OpMode holds the port first, the live server waits and retries every 2 s (its status says so). Disable DiagServer to use the protocol-2 lab OpModes.
+The protocol-2 classes (`DiagServer`, `SchemaDiagBus`, `MatchCsvBus`, the YAML schema) were removed in 1.0.0. If something else holds port 5599, the live server waits and retries every 2 s (its status says so).
 
 ## AdvantageScope live (RLOG)
 
@@ -233,37 +139,3 @@ What to expect:
 - **Another port (advanced)**: `rlog.port=<port>` in `/sdcard/FIRST/diaglib/settings.properties` (then restart the robot app) puts RLOG on a port of its own, not shared; AdvantageScope then needs the same `rlogPort` in its `prefs.json` (its Preferences window has no field for it). This is also the way out if a future AdvantageScope ever sends something that looks like an HTTP method first. If the port is busy the server says so in its status and retries every 2 s; the protocol-3 server is not affected.
 - **From code**: `RlogServer.get().status()` (for example `on: TCP 5800 (shared with Limelight), 1 client`).
 
-## Match recording
-
-Use `MatchCsvBus` to record locally on the Control Hub. It implements `DiagBus` and uses the same field schema as live diagnostics. Initialize the bus in INIT, publish values the robot loop already measured, and close it when the OpMode ends. This LinearOpMode example records at most ten samples per second. The caller controls the rate.
-
-```java
-try (MatchCsvBus bus = new MatchCsvBus(hardwareMap, "configs/diag_schema_example.yaml")) {
-    waitForStart();
-    if (isStopRequested()) return;
-    bus.start();
-    long nextSample = System.nanoTime();
-    while (opModeIsActive()) {
-        // Run the normal controls here.
-        long now = System.nanoTime();
-        if (now >= nextSample) {
-            nextSample = now + 100_000_000L;
-            if (bus.tryBegin()) {
-                bus.put("left_stick_x", gamepad1.left_stick_x);
-                bus.publish();
-            }
-        }
-        idle();
-    }
-}
-```
-
-The producer timestamps each sample with a monotonic clock. A background thread formats numbers, escapes text and writes buffered CSV. The pool has 64 reusable rows. Call `tryBegin()` to skip collecting fields when all rows are busy. Use `put(name, doubleValue)` for unrounded numeric values. The formatted overload is still available. Check `queueDepth()`, `peakQueueDepth()`, `droppedSamples()` and `error()` for recording health. The writer flushes about every half second. Sampling, reading hardware and building rows still take loop time. This bus opens no listener and requires no laptop during play.
-
-STOP requests a drain. The writer changes the file extension from `.part` to `.csv` after closing the file and logs the path and drop count under `MatchCsv`. To download completed runs over USB after play:
-
-```sh
-adb pull /sdcard/FIRST/match-logs ./match-logs
-```
-
-In Eclipse Dashboard choose **Open match CSV…**, select a finalized CSV, then press **Play** or drag **Position**.

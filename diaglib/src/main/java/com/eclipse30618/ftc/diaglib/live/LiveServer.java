@@ -23,7 +23,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * <p>The app's server shares its {@link LiveHub} with the {@link RlogServer} (AdvantageScope): both are in
  * {@link LiveServers} and are switched on and off together by {@link #setEnabled}.
  *
- * <p>Nothing here throws into robot code. If the port is in use (a protocol-2 {@code DiagServer} holds it)
+ * <p>Nothing here throws into robot code. If the port is in use (another app or library holds it)
  * the server logs it, says so in {@link #status()} and tries again every 2 s.
  */
 public final class LiveServer {

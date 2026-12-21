@@ -19,8 +19,6 @@ android {
 }
 
 dependencies {
-    implementation "org.yaml:snakeyaml:2.7"
-
     compileOnly "org.firstinspires.ftc:RobotCore:11.1.0"
     compileOnly "org.firstinspires.ftc:Hardware:11.1.0"
 

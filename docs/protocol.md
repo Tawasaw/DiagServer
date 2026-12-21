@@ -9,8 +9,8 @@ are whatever the running OpMode declared in code.
 AdvantageScope connects to a second server on the same robot, fed from the same log: see
 [AdvantageScope (RLOG)](#advantagescope-rlog).
 
-Protocol version 2 (the YAML-schema `DiagServer`, `SchemaDiagBus`) is documented in the README's
-"Dashboard discovery" section and stays until diaglib 1.0.0 removes it. A client tells the two apart by
+Protocol version 2 (the YAML-schema `DiagServer`, `SchemaDiagBus`, diaglib 0.5 and earlier) was removed in
+diaglib 1.0.0; see [Changes from version 2](#changes-from-version-2). A client tells them apart by
 `protocol_version` in the reply to `HOWDY`.
 
 ## Contents
@@ -44,8 +44,8 @@ Protocol version 2 (the YAML-schema `DiagServer`, `SchemaDiagBus`) is documented
 - The robot never disconnects a client except: too many clients, a client that stops reading replies
   (see [Slow clients](#slow-clients)), a file that cannot be read in the middle of `LOGDATA`, or the server
   being disabled. Clients may disconnect at any time.
-- If port 5599 is in use (a protocol-2 lab OpMode holds it), the server logs it, reports it in its status
-  and tries again every 2 s. It never throws into robot code.
+- If port 5599 is in use (another program holds it), the server logs it, reports it in its status and
+  tries again every 2 s. It never throws into robot code.
 
 ## Framing
 
