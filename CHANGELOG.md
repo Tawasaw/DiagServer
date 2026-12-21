@@ -2,7 +2,7 @@
 
 All notable changes to diaglib (`com.eclipse30618.ftc:diaglib`).
 
-## 1.0.0 (not released yet)
+## 1.0.0 (2026-12-20)
 
 A new library under the same name: a WPILOG match log declared in code, and live servers fed from it. The
 YAML-schema bus of 0.5 and protocol version 2 are gone.
