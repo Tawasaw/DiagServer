@@ -181,7 +181,7 @@ A change of a value (a tunable, the phase) does not change the revision: `TUNE` 
 ```json
 {
   "protocol_version": 3,
-  "diaglib": "1.0.0-dev",
+  "diaglib": "1.0.0",
   "revision": 7,
   "max_rate_hz": 100,
   "run": {
@@ -378,7 +378,7 @@ Connecting during INIT, then START:
 
 ```text
 > HOWDY
-< DESCRIBE {"protocol_version":3,"diaglib":"1.0.0-dev","revision":3,"max_rate_hz":100,"run":{"opMode":"Qual2 TeleOp","alliance":"RED","build":"b42","phase":"INIT","started":"2026-12-20T14:03:11.250-0800","file":"2026_12_20__14_03_11__Qual2_TeleOp.wpilog"},"channels":[{"name":"/Robot/Phase","type":"string","unit":"","group":"Robot","policy":"on change"},{"name":"/Turret/AngleDeg","type":"double","unit":"deg","group":"Turret","policy":"every loop"},{"name":"/Shooter/P","type":"double","unit":"","group":"Shooter","policy":"on change"}],"tunables":[{"name":"/Shooter/P","kind":"number","type":"double","unit":"","min":0,"max":1,"initial":0.01,"value":0.01,"readonly":false}],"cameras":[]}
+< DESCRIBE {"protocol_version":3,"diaglib":"1.0.0","revision":3,"max_rate_hz":100,"run":{"opMode":"Qual2 TeleOp","alliance":"RED","build":"b42","phase":"INIT","started":"2026-12-20T14:03:11.250-0800","file":"2026_12_20__14_03_11__Qual2_TeleOp.wpilog"},"channels":[{"name":"/Robot/Phase","type":"string","unit":"","group":"Robot","policy":"on change"},{"name":"/Turret/AngleDeg","type":"double","unit":"deg","group":"Turret","policy":"every loop"},{"name":"/Shooter/P","type":"double","unit":"","group":"Shooter","policy":"on change"}],"tunables":[{"name":"/Shooter/P","kind":"number","type":"double","unit":"","min":0,"max":1,"initial":0.01,"value":0.01,"readonly":false}],"cameras":[]}
 > SUB ALL rate=50
 < OK
 < DATA 2410000,INIT,0.0,0.01

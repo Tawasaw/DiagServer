@@ -52,7 +52,7 @@ import org.firstinspires.ftc.robotcore.internal.system.AppUtil;
  * AdvantageScope. Nothing here throws into robot code except declaring one name twice with different types.
  */
 public final class MatchLog implements Closeable {
-    public static final String VERSION = "1.0.0-dev";
+    public static final String VERSION = "1.0.0";
     public static final String POSE_TYPE = "struct:Pose2d";
     /** A WPILib {@code Pose2d[]}: the Pose2d structs back to back, as WPILib and AdvantageKit log them. */
     public static final String POSES_TYPE = "struct:Pose2d[]";
