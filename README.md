@@ -1,19 +1,34 @@
-# DiagServer
+# diaglib
 
-DiagServer is the robot-side diagnostics library for FTC robots. The published Android library is `diaglib`.
+Match logs and live diagnostics for FTC robots. Declare what you want logged in your OpMode; diaglib writes
+it to a **WPILOG** file on the Control Hub (the format [AdvantageScope](https://docs.advantagescope.org) opens)
+on a background thread, and, when you switch it on, shows the same data **live** to EclipseDashboard and to
+AdvantageScope over the robot's Wi-Fi. No YAML, no schema files, about 0.05 ms per loop.
 
-## Installation
+- **Recorded**: one `.wpilog` per run in `/sdcard/FIRST/diaglib/logs`, kept through a power cut.
+- **Live**: EclipseDashboard (protocol 3, TCP 5599: graphs, events, tunables you can edit) and AdvantageScope
+  (its "RLOG Server" source on TCP 5800, shared with the Limelight tunnel). Off until you enable it.
+- **Download** logs over Wi-Fi (`LOGS`, `GETLOG`, `DELLOG`) or with `adb pull`.
+- Java 8, FTC SDK 11.1, BSD 3-Clause. Upgrading from 0.5 (the YAML bus)? See [CHANGELOG.md](CHANGELOG.md).
 
-Add Maven Central to the FTC project repositories (It is present by default by FTC SDK):
+## Contents
 
-```gradle
-repositories {
-    google()
-    mavenCentral()
-}
-```
+1. [Quickstart](#quickstart)
+2. [The match log](#the-match-log)
+3. [What it costs](#what-it-costs)
+4. [Live: Enable DiagServer](#live-enable-diagserver)
+5. [EclipseDashboard (protocol 3)](#eclipsedashboard-protocol-3)
+6. [AdvantageScope live (RLOG)](#advantagescope-live-rlog)
+7. [AdvantageScope recorded (.wpilog)](#advantagescope-recorded-wpilog)
+8. [Downloading logs](#downloading-logs)
+9. [Limelight tunnel](#limelight-tunnel)
+10. [Examples](#examples)
+11. [Building and testing diaglib](#building-and-testing-diaglib)
 
-Add the library dependency in `TeamCode/build.gradle`:
+## Quickstart
+
+**1. Add the library** to `TeamCode/build.gradle` (Maven Central is already in the FTC project's
+repositories):
 
 ```gradle
 dependencies {
@@ -21,8 +36,245 @@ dependencies {
 }
 ```
 
-Then open a match log in your OpMode; see [Match log](#match-log-wpilog-new-in-100-in-progress) and the
-[examples](#examples).
+**2. Open a log in INIT, declare channels once, set them every loop:**
+
+```java
+import com.eclipse30618.ftc.diaglib.log.MatchLog;
+import com.eclipse30618.ftc.diaglib.log.RunInfo;
+
+@TeleOp(name = "My TeleOp")
+public class MyTeleOp extends LinearOpMode {
+    @Override public void runOpMode() {
+        MatchLog log = MatchLog.open(this, RunInfo.of("RED", "build 12"));   // closes itself after STOP
+        MatchLog.Number armPower = log.number("/Arm/Power", "");
+        MatchLog.Flag   slow     = log.flag("/Drive/Slow");
+
+        waitForStart();
+        while (opModeIsActive()) {
+            double p = -gamepad1.left_stick_y;
+            arm.setPower(p);
+            armPower.set(p);
+            slow.set(gamepad1.left_bumper);
+        }
+    }
+}
+```
+
+**3. Run it, then look at it.** Pull the logs (`adb pull /sdcard/FIRST/diaglib/logs ./logs`) and open a
+`.wpilog` in AdvantageScope (**File → Open Log(s)…**) or EclipseDashboard. To watch it live, run the
+**Enable DiagServer** OpMode once (see [Live](#live-enable-diagserver)).
+
+## The match log
+
+`com.eclipse30618.ftc.diaglib.log.MatchLog` writes one file per run, INIT to STOP. **Declaring a channel is
+what logs it**: its name, type and unit go into the file, and your code holds a handle, so a misspelt name is
+a compile error. The robot loop only copies each value into a ring of reused slots; a low-priority thread
+writes the file, saves it every 250 ms and forces it onto storage every second.
+
+### Channels
+
+```java
+MatchLog.Number target = log.number("/Turret/TargetDeg", "deg");            // a double
+MatchLog.Flag   ready  = log.flag("/Shot/Ready");                           // a boolean
+MatchLog.Int    step   = log.integer("/Auto/Step", "");                     // a whole number
+MatchLog.Text   mode   = log.text("/Shot/Mode");                            // text: a mode, a state name
+MatchLog.Pose   pose   = log.pose("/Odometry/Robot");                       // a WPILib Pose2d (meters, radians)
+MatchLog.Poses  path   = log.poses("/Auto/Path");                           // a WPILib Pose2d[]
+
+target.set(turretDeg);
+ready.set(aimed);
+step.set(stepIndex);
+mode.set(shotMode.name());            // an enum's name() costs nothing: the same String every time
+pose.setInches(x, y, headingRad);     // FTC/Pedro inches, stored in meters; pose.set(xM, yM, headingRad)
+path.setInches(xs, ys, headings, n);  // the first n of three arrays; copied, so reuse your arrays
+log.event("Support", "pose reset in the audience-wall corner");   // on /Events, also copied to RobotLog
+```
+
+| Method | Handle | WPILOG type | Default policy |
+| --- | --- | --- | --- |
+| `number(name, unit)` | `MatchLog.Number` | `double` | every loop |
+| `flag(name)` | `MatchLog.Flag` | `boolean` | on change |
+| `integer(name, unit)` | `MatchLog.Int` | `int64` | on change |
+| `text(name)` | `MatchLog.Text` | `string` | on change |
+| `pose(name)` | `MatchLog.Pose` | `struct:Pose2d` | every loop |
+| `poses(name)` | `MatchLog.Poses` | `struct:Pose2d[]` | on change (the contents) |
+| `tunable(name, unit, min, max, getter, setter)` | `MatchLog.Tunable` | `double` | on change |
+| `command(name, unit, min, max, setter)` | `MatchLog.Command` | `double` | at most once a second |
+
+- **Names** are paths: the first part is the group (`/Turret/TargetDeg` is in `Turret`); dashboards draw one
+  chart per group by default. Declaring the same name twice gives the same handle; declaring it with another
+  type throws (the only thing that does).
+- **Policies** say when a `set()` writes to the file; the latest value is always kept for the live view.
+  Pass one as the last argument: `Policy.EVERY_LOOP`, `Policy.ON_CHANGE` (the first call always writes), or
+  `Policy.maxHz(n)` (at most n writes a second; keep calling `set()` every loop and the latest gets written).
+  Example: `log.number("/Vision/RangeIn", "in", Policy.maxHz(20))`.
+- **Poses** are WPILib's `Pose2d` struct, AdvantageScope's convention: x and y in meters, heading in radians
+  counter-clockwise. A pose array (`struct:Pose2d[]`) is the structs back to back; use it for a planned path,
+  Auto targets or the tags a camera sees. AdvantageScope draws both on its 2D and 3D fields.
+- **Events** (`log.event(tag, message)`) go to `/Events` as `tag: message`: AdvantageScope's Console tab.
+
+### Tunables
+
+```java
+private volatile double shooterP = 0.012;        // the live server's thread writes it: volatile
+...
+log.tunable("/Shooter/P", "", 0, 1, () -> shooterP, v -> shooterP = v);
+```
+
+A tunable is a number a dashboard may change while the OpMode runs, within `[min, max]`. Its starting value
+and every change are logged (each change also as a `Tune: /Shooter/P = 0.015 (was 0.012)` event), and the
+final values are listed in the STOP event. Changes are accepted only while the live server is enabled; with
+it off, tunables are read-only. Nothing is saved: write the values you like back into your code. If your code
+changes the value itself, call `tunable.sync()` to log it.
+
+### Commands
+
+```java
+private volatile double jogPower;
+...
+MatchLog.Command jog = log.command("/Arm/JogPower", "", -0.5, 0.5, v -> jogPower = v);
+...
+double p = jog.active() ? jogPower : gamepadPower;      // active(): a SET came in the last second
+```
+
+A command is a tunable for values a dashboard or lab script sends **again and again**: a heartbeat, a jog
+speed, a power held while a key is down. It is changed the same way (same limits, same replies), but a
+`SET` is not logged or pushed one by one. The log gets `Command /Arm/JogPower: started` at the first `SET`,
+`Command /Arm/JogPower: stopped` once none has come for 1 s (checked off the robot loop), and the value at
+most once a second. `active()` makes a dead-man switch: when the sender stops, the robot goes back to normal.
+
+### What the log writes by itself
+
+| Key | What |
+| --- | --- |
+| `/Robot/Phase` | `INIT`, `RUN` at START, `STOP` at the end (or your own with `log.phase(...)`) |
+| `/Events` | START, STOP (with totals and the tunables' final values), Tune, command and SDK events, and yours |
+| `/Metadata/*` | The run information: OpMode, start time, diaglib version, and your `RunInfo` (alliance, build, anything you add with `.with(key, value)`); also the file's header as JSON |
+| `/DriverStation/Enabled`, `/DriverStation/Autonomous`, `/DriverStation/AllianceStation`, `/SystemStats/EpochTimeMicros` | AdvantageKit's keys: AdvantageScope shades the enabled time, colors the alliance and shows wall-clock time. The OpMode kind comes from the SDK (or `RunInfo.of(...).with(MatchLog.MODE, "AUTONOMOUS")`); the station from the alliance (`RED` is Red 1, `Blue2` Blue 2) |
+| `/Robot/SdkWarning`, `/Robot/SdkError` | The SDK's global warning and error (what the Driver Station shows), polled about once a second off the loop; declared at the first one, `""` once clear. Also events `SDK warning: <text>`, `SDK warning cleared`, `SDK error: <text>`. **An OpMode crash** is logged at STOP as `SDK error: User code threw an uncaught exception: <exception>` |
+| `/Logger/Values`, `/Logger/Dropped`, `/Logger/QueuePeak`, `/Logger/PushNs` | At STOP: the log's own health |
+
+### Files and rules
+
+- Files: `/sdcard/FIRST/diaglib/logs/yyyy_MM_dd__HH_mm_ss__<OpMode>.wpilog`, about 1 MB per match. Nothing is
+  deleted automatically.
+- **Nothing throws into robot code** except declaring a name twice with different types. If storage fails,
+  logging stops and `log.error()` says why. A full ring (16,384 values) drops values and counts them
+  (`/Logger/Dropped`); the loop never waits.
+- `MatchLog.open(this, info)` hooks the OpMode: RUN at START, closed after STOP. Call `log.close()` yourself if
+  you want it closed sooner (it is safe to call twice).
+- **NextFTC** (and other frameworks that run your code inside their own OpMode): use
+  `MatchLog.open(RunInfo.of(...))`, which finds the OpMode the SDK is running and hooks it the same way.
+- The writer's bytes are identical to WPILib's format and NextFTC's `WPILogWriter`;
+  `diaglib/src/test/resources/golden/all-types.wpilog` is a reference file for readers.
+
+## What it costs
+
+Measured on a Control Hub (team 30618, 2026-12-19/20; three benchmark runs on two Hubs, then TeleOp):
+
+| Logging path, 30 values per call | Cost of one call (p95) |
+| --- | ---: |
+| **diaglib `MatchLog`** (background writer) | **0.045–0.06 ms** |
+| diaglib 0.5 `MatchCsvBus` (CSV, background writer) | 0.5–1.4 ms |
+| NextFTC's WPILOG (encodes in the loop) | 1.2–5.7 ms |
+| NextFTC `Telemetry` topics feeding a background writer | 1.4–2.2 ms |
+| SDK `RobotLog` with `String.format` | 1.8–3.0 ms |
+| A text log file with `String.format` | 2.2–3.7 ms |
+
+- In a real TeleOp (about 25 values per loop) the match log made no measurable difference: robot still,
+  mean loop 6.29 ms without and 6.30 ms with it; 0 values dropped out of 100,000+; queue peak 81 of 16,384.
+  No extra CPU, and garbage collection never blocked the loop.
+- **Power cut while logging at 50 Hz**: the match log kept every sample (6 more than the SDK's own log);
+  NextFTC's WPILOG lost about 1.2 s, a text log and the 0.5 CSV about 2.4 s. Forcing the file onto storage
+  every second is what makes the difference.
+
+## Live: Enable DiagServer
+
+diaglib adds two OpModes to the TeleOp list, group `diaglib`: **Enable DiagServer** and **Disable DiagServer**.
+Select one and press INIT; telemetry shows the servers' status. The choice is saved in
+`/sdcard/FIRST/diaglib/settings.properties` and applies after a restart. **It is off until you enable it. Run
+Disable DiagServer before competition.** The match log is written either way.
+
+- **One server for the whole app**, not per OpMode. Each OpMode's `MatchLog` attaches while it is open (INIT
+  to STOP); between OpModes the server describes "no run" and keeps its clients.
+- **No cost in the loop.** The servers' own low-priority thread reads each channel's latest value at the
+  rate a client asked for. The OpMode only hands events, tune changes and phase changes to a bounded
+  lock-free queue; a slow client loses data, never the robot.
+- **From code**, if you need it: `LiveServer.enabled()`, `LiveServer.setEnabled(on)`,
+  `LiveServer.get().status()` and `RlogServer.get().status()`.
+
+## EclipseDashboard (protocol 3)
+
+EclipseDashboard connects to the robot (a Control Hub is `192.168.43.1`) on TCP **5599**. It gets the channel
+list, units, groups and tunables from what the OpMode declared, graphs the values, shows the events and the
+phase, and edits tunables (`SET`). The protocol is plain text lines, documented message by message in
+[docs/protocol.md](docs/protocol.md); try it from a terminal: `nc 192.168.43.1 5599`, then `HOWDY`,
+`SUB ALL rate=5`, `LOGS`.
+
+- **Tuning**: `SET name=value` within the limits; the setter runs on the server's thread (make the field
+  `volatile`). Every dashboard gets `TUNE name=value`. `DESCRIBE` gives each tunable's `kind` (`number` or
+  `command`) and its `initial` value, for a "reset" button. A command's `SET`s are not pushed, only its
+  started/stopped events.
+- **Cameras**: a started `LimelightTunnelManager` is listed in `DESCRIBE` (`cameras`).
+- EclipseDashboard opens the downloaded `.wpilog` files too (since its v0.3.0); its live protocol-3 view is
+  new with diaglib 1.0. Any client can speak the protocol: it is meant to be read by people and scripts.
+
+## AdvantageScope live (RLOG)
+
+The same switch starts AdvantageScope's live source, **RLOG Server** (the stream AdvantageKit robots send):
+graphs, poses on the field, `/Events` in the Console tab, `/Metadata/*`, the enabled time shaded, with the
+same keys, types and clock as the file.
+
+1. Run **Enable DiagServer** once (it stays on). Its telemetry shows `AdvantageScope (RLOG): on: TCP 5800
+   (shared with Limelight), 0 clients`.
+2. In AdvantageScope's Preferences, set **Robot Address** to `192.168.43.1`. Nothing else: the RLOG port is
+   AdvantageScope's default, 5800.
+3. **File → Connect to Robot → RLOG Server**. After that, **Connect to Robot → Default** (Ctrl/Cmd+K).
+
+- **One view per OpMode.** A connection shows one log from its INIT; after STOP the finished run stays on
+  screen. At the next OpMode's INIT the robot closes the connection; AdvantageScope reconnects by itself and
+  starts a fresh view at time 0, the new file's clock.
+- **Times are the file's** (seconds since the log opened), so the live view and the downloaded file line up.
+- Sent 50 times a second, only what changed; events at their own time. A value set and reset between two
+  samples is only in the file. Poses as `struct:Pose2d`, pose arrays as `struct:Pose2d[]` (at most 1365 poses),
+  with their `/.schema/struct:*` schemas. Texts over 32,767 bytes are cut (RLOG's limit). RLOG only sends:
+  change tunables from EclipseDashboard.
+- Up to 8 laptops; a slow one loses frames, then gets the whole state again. A client silent for 3 s is
+  disconnected (AdvantageScope sends a heartbeat every half second).
+- **Port 5800 is shared with the Limelight tunnel**: a connection that starts with an HTTP method (`GET `,
+  `POST `, ...) goes to the Limelight's 5800 (its picture), anything else, or silence for 0.7 s, to RLOG. The
+  Limelight web UI and dashboard previews keep working while AdvantageScope is connected.
+- **Another port (advanced)**: `rlog.port=<port>` in `settings.properties` (restart the robot app) gives RLOG a
+  port of its own; AdvantageScope then needs the same `rlogPort` in its `prefs.json`.
+
+## AdvantageScope recorded (.wpilog)
+
+**File → Open Log(s)…** and pick a `.wpilog`. Every channel is in the sidebar under its path; `/Events` opens
+in the Console tab, `/Metadata` in the Metadata tab, poses in the 2D/3D Field tabs.
+
+[docs/advantagescope/diaglib_example.json](docs/advantagescope/diaglib_example.json) is a layout to start from
+(**File → Import Layout…**): a Line Graph of the [LoggedTeleOp](examples/LoggedTeleOp.java) example's channels
+(arm power, battery, loop time; phase, mode and SDK warning as stripes) and a 2D Field with `/Odometry/Robot`
+and `/Auto/Path`. Change the keys to your own, then **File → Export Layout…** to keep it.
+
+## Downloading logs
+
+- **USB**: `adb pull /sdcard/FIRST/diaglib/logs ./logs`.
+- **Wi-Fi**, with the live server enabled: `LOGS` lists the files (newest first, with size, OpMode, start
+  time and whether it is still recording), `GETLOG <name>` sends one (a log still recording is sent up to
+  its current size), `DELLOG <name>` deletes a finished one. Names that could reach outside the folder are
+  refused. See [docs/protocol.md](docs/protocol.md#logs-over-the-link).
+
+## Limelight tunnel
+
+`LimelightTunnelManager.createDefault()` forwards Control Hub ports 5800 (annotated preview), 5801 (web UI),
+5802 (raw MJPEG), 5805 (websocket) and 5807 (HTTP API) to a Limelight 3A on USB (`172.29.0.1`), so the
+Limelight web UI and dashboard previews work over the robot's Wi-Fi. Start it in INIT and close it at the end,
+as in [LimelightTest.java](examples/LimelightTest.java). While it runs, the live server lists it in `DESCRIBE`.
+
+Tunnels relay bytes on background threads; starting the manager doesn't request frames by itself (clients
+must connect). A preview and a recording on 5802 at once use more USB/Wi-Fi bandwidth: check loop time and
+result age on the robot. Without a running tunnel, a browser on 5800 gets "Limelight tunnel not active".
 
 ## Examples
 
@@ -30,112 +282,20 @@ Copy a file into `TeamCode/src/main/java/org/firstinspires/ftc/teamcode/`; no ot
 
 | OpMode | What it shows |
 | --- | --- |
-| [LedColorTest.java](examples/LedColorTest.java) | A tunable: change a goBILDA RGB light's color from the dashboard |
-| [LimelightTest.java](examples/LimelightTest.java) | The Limelight tunnels (web UI and preview over Wi-Fi) and target offsets as channels |
-| [LoggedTeleOp.java](examples/LoggedTeleOp.java) | Channels of each kind and policy, an event, and a command (a dead-man jog) |
+| [LedColorTest.java](examples/LedColorTest.java) | A tunable: a goBILDA RGB light's color changed from the dashboard |
+| [LimelightTest.java](examples/LimelightTest.java) | The Limelight tunnels and target offsets as channels; a pipeline tunable |
+| [LoggedTeleOp.java](examples/LoggedTeleOp.java) | Channels of each kind and policy, an event, and a command used as a dead-man jog |
 
-## Project Layout
+## Building and testing diaglib
 
 ```text
-diaglib/   Android library published as com.eclipse30618.ftc:diaglib
-           log/ is the WPILOG match log (MatchLog)
-           live/ is the live servers: protocol 3 (LiveServer) and AdvantageScope's RLOG (RlogServer)
-docs/      protocol.md: the live protocol, every message
-examples/  Copyable FTC OpMode examples
+diaglib/   the Android library, com.eclipse30618.ftc:diaglib
+           log/   the match log: MatchLog, Policy, RunInfo, the WPILOG writer
+           live/  the live servers: protocol 3 (LiveServer), RLOG (RlogServer), the shared 5800 (SharedPort)
+docs/      protocol.md (the live protocol), RELEASE.md, advantagescope/ (layouts)
+examples/  copyable OpModes
 ```
 
-## Limelight recording tunnel
-
-`LimelightTunnelManager.createDefault()` forwards Control Hub ports 5800
-(annotated preview), 5801 (GUI), **5802 (raw MJPEG)**, 5805 (websocket),
-and 5807 (HTTP API) to the USB camera at `172.29.0.1`. Raw-video forwarding
-is available starting with **diaglib 0.1.3**. Start and close the manager
-with the OpMode lifecycle as shown in [LimelightTest.java](examples/LimelightTest.java).
-Port 5800 is shared with AdvantageScope's RLOG server (see
-[AdvantageScope live](#advantagescope-live-rlog)); the Limelight web UI's
-picture (5801) and dashboard previews on 5800 work as before.
-
-Recording the raw stream (port 5802) over Wi-Fi now lives in the
-30618-BIOBUZZ-QUAL2 repo: `tools/record_limelight.py` (see
-`tools/LIMELIGHT_RECORDING.md` there); a preview can keep using 5800 at the
-same time. DiagDashboard, which used to do this, is retired. Tunnels relay bytes on
-background threads; FFmpeg and recording storage run on the laptop. Two
-active streams consume additional USB/Wi-Fi bandwidth and Control Hub
-resources. Measure robot loop timing and result age on the physical robot.
-Starting the manager alone does not request camera frames: clients must connect.
-
-## Match log (WPILOG, new in 1.0.0, in progress)
-
-`com.eclipse30618.ftc.diaglib.log.MatchLog` writes one WPILOG file per run, the format AdvantageScope opens. It needs no YAML: declaring a channel in code is what logs it. The robot loop only copies each value into a ring; a low-priority thread writes the file, saves every 250 ms and forces it onto storage every second.
-
-```java
-MatchLog log = MatchLog.open(this, RunInfo.of("RED", BuildInfo.ID));   // in INIT; closes itself after STOP
-// NextFTC runs your OpMode inside its own: use MatchLog.open(RunInfo.of(...)), which finds the running one.
-MatchLog.Number target = log.number("/Turret/TargetDeg", "deg");       // written every loop
-MatchLog.Flag ready    = log.flag("/Shot/Ready");                      // written when it changes
-MatchLog.Text mode     = log.text("/Shot/Mode");
-MatchLog.Pose pose     = log.pose("/Odometry/Robot");                  // WPILib Pose2d, meters
-MatchLog.Number range  = log.number("/Vision/RangeIn", "in", Policy.maxHz(20));
-MatchLog.Poses path    = log.poses("/Auto/Path");                     // WPILib Pose2d[], written when it changes
-MatchLog.Tunable p     = log.tunable("/Shooter/P", "", 0, 1, () -> shooterP, v -> shooterP = v);
-MatchLog.Command beat  = log.command("/Lab/Heartbeat", "", 0, 1e9, v -> lastBeat = v);   // sent again and again
-
-// every loop
-target.set(turretDeg);
-ready.set(aimed);
-mode.set(shotMode.name());
-pose.setInches(x, y, headingRad);
-path.setInches(xs, ys, headings, count);                               // arrays are copied: reuse them
-log.event("Support", "pose reset in the audience-wall corner");          // also copied to RobotLog
-```
-
-- Files: `/sdcard/FIRST/diaglib/logs/yyyy_MM_dd__HH_mm_ss__<OpMode>.wpilog`. The header holds the run information as JSON (also under `/Metadata/*`, which AdvantageScope shows in its Metadata tab). `/Robot/Phase` is INIT, RUN, STOP; `/Events` holds START, STOP and your events (open it in AdvantageScope's Console tab).
-- AdvantageScope's own keys (AdvantageKit names), written by the log: `/DriverStation/Enabled` (false in INIT, true from RUN, false at STOP: AdvantageScope shades the enabled time on graphs), `/DriverStation/Autonomous` (true for an Autonomous OpMode, false for a TeleOp), `/DriverStation/AllianceStation` (Red 1–3 = 1–3, Blue 1–3 = 4–6, from `RunInfo`'s alliance: `RED` is Red 1, `Blue2` is Blue 2) and `/SystemStats/EpochTimeMicros` (wall-clock time at open, then once a second from the writer thread). The OpMode kind comes from the SDK's OpMode list (right under NextFTC too), else the class's `@Autonomous`/`@TeleOp`; set it yourself with `RunInfo.of(...).with(MatchLog.MODE, "AUTONOMOUS")` (or `"TELEOP"`). Without a kind or an alliance, that key is left out. These keys are not live channels.
-- At STOP: `/Logger/Values`, `/Logger/Dropped`, `/Logger/QueuePeak`, `/Logger/PushNs` and a STOP event with the tunables' final values.
-- Cost on a Control Hub: about 0.05 ms per loop for 30 values. Through a power cut it kept every sample; the CSV and text logs lost about 2.4 s.
-- A full ring drops values and counts them; the loop never waits. Logging never throws into robot code (check `log.error()`), except when one name is declared twice with different types.
-- Tunables are logged with every change. They can be changed only when `allowTuning(true)` is on: the live server turns it on for the log it shows while it is enabled, and off otherwise.
-- **Commands** (`log.command(...)`) are tunables for values a dashboard or lab script sends again and again (a heartbeat, a jog speed). A `SET` runs the setter but is not logged or pushed one by one: the log gets `Command <name>: started` at the first, `Command <name>: stopped` after a quiet second, and the value on channel `<name>` at most once a second.
-- **Pose arrays** (`log.poses(...)`, `struct:Pose2d[]`) hold a path, Auto targets or the tags a camera sees; `set(xs, ys, headings, count)` in meters or `setInches(...)`. Written when the contents change (`Policy.EVERY_LOOP` to write every call); AdvantageScope draws them on its field.
-- **SDK warnings and errors**: about once a second, on the log's own thread and whether or not the live server is on, the log reads the SDK's global warning and error (what the Driver Station shows). Changes go to `/Robot/SdkWarning` and `/Robot/SdkError` (declared at the first one, `""` once clear) and to events `SDK warning: <text>`, `SDK warning cleared`, `SDK error: <text>`. An OpMode crash is logged as `SDK error: User code threw an uncaught exception: <exception>` at STOP.
-- The writer's output is byte-for-byte identical to NextFTC's `WPILogWriter`. `diaglib/src/test/resources/golden/all-types.wpilog` is the reference file for readers. To regenerate it after an intended format change, run the tests with `-Ddiaglib.writeGolden=<folder>`.
-
-Download logs with `adb pull /sdcard/FIRST/diaglib/logs ./logs`, or over Wi-Fi with the live server's `LOGS` and `GETLOG` (below).
-
-## Live server (protocol 3)
-
-`com.eclipse30618.ftc.diaglib.live.LiveServer` shows the running OpMode's `MatchLog` to dashboards on TCP **5599**: its channels and their latest values, its events, and its tunables, which dashboards can change. It also lists and sends the robot's match logs. The full protocol, every message and error, is in [docs/protocol.md](docs/protocol.md).
-
-- **Nothing to add to TeamCode.** diaglib adds two OpModes to the TeleOp list, group `diaglib`: **Enable DiagServer** and **Disable DiagServer**. Select one and press INIT; telemetry shows the server's status. The choice is saved in `/sdcard/FIRST/diaglib/settings.properties` and applies again after a restart. **It is off until you enable it**: run Disable DiagServer before competition.
-- **One server for the whole app.** Each OpMode's `MatchLog.open(...)` attaches its log while it is open (INIT to STOP), and the dashboard gets a new `DESCRIBE` with a higher `revision`. Between OpModes the server describes "no run" and keeps its clients and their subscriptions.
-- **No YAML.** The channel list, units, groups (the first part of a name: `/Turret/AngleDeg` is in `Turret`) and tunables come from what the OpMode declared.
-- **No cost in the loop.** The server's own low-priority thread reads each channel's latest value at the rate a client asked for (at most 100 per second). The OpMode only hands events, tune changes and phase changes to a bounded lock-free queue; a slow client loses `DATA` and `EVENT` lines (it is told how many with `DROPPED n`), never the robot.
-- **Tuning.** While the server is on, `SET name=value` changes a tunable within its limits; the setter runs on the server's thread, so make the tuned field `volatile`. The value and a `Tune:` event go into the match log, and every dashboard gets `TUNE name=value`. `DESCRIBE` gives each tunable's `kind` (`number` or `command`) and its `initial` value (the value it was declared with, for a "reset"). A command's `SET` is answered the same way but is not pushed: only its started/stopped events are. While the server is off, tunables are read-only and there is no listener. The match log is written either way.
-- **Logs over Wi-Fi.** `LOGS` lists `/sdcard/FIRST/diaglib/logs`, `GETLOG name` sends one file (a log still recording is sent up to its current size), `DELLOG name` deletes a finished one. Names that could reach outside the folder are refused.
-- **Cameras.** A started `LimelightTunnelManager` is listed in `DESCRIBE` (`cameras`); the tunnels themselves are unchanged.
-- **From code**, if you need it: `LiveServer.enabled()`, `LiveServer.setEnabled(on)`, and `LiveServer.get().status()` (for example `on: TCP 5599, 1 client, showing Qual2 TeleOp`). The same switch runs the [RLOG server](#advantagescope-live-rlog) for AdvantageScope; both are fed from one hub (`LiveServers.get()`).
-
-Try it from a terminal on the robot's Wi-Fi: `nc 192.168.43.1 5599`, then type `HOWDY`, `SUB ALL rate=5`, `LOGS`.
-
-The protocol-2 classes (`DiagServer`, `SchemaDiagBus`, `MatchCsvBus`, the YAML schema) were removed in 1.0.0. If something else holds port 5599, the live server waits and retries every 2 s (its status says so).
-
-## AdvantageScope live (RLOG)
-
-The same switch starts a second server for [AdvantageScope](https://docs.advantagescope.org): its live source **RLOG Server**, the stream AdvantageKit robots send. AdvantageScope then shows the running OpMode's `MatchLog` live, with the same keys, types and clock as the downloaded file: graphs, poses on the field, `/Events` in the Console tab, `/Metadata/*`, and the enabled time shaded.
-
-1. Run **Enable DiagServer** once (it stays on, see above). Its telemetry shows `AdvantageScope (RLOG): on: TCP 5800 (shared with Limelight), 0 clients`.
-2. In AdvantageScope's Preferences, set **Robot Address** to `192.168.43.1` (a Control Hub on its own Wi-Fi). Nothing else to change: the RLOG port is AdvantageScope's default, 5800.
-3. **File → Connect to Robot → RLOG Server**. AdvantageScope remembers the choice: after that **Connect to Robot → Default** (Ctrl/Cmd+K) is enough.
-
-**Port 5800 is shared with the Limelight tunnel.** The robot reads the first bytes of each connection to 5800: a complete HTTP method and a space (`GET `, `HEAD `, `POST `, `PUT `, `DELETE `, `OPTIONS `, `PATCH `, `CONNECT `, `TRACE `) goes to the Limelight's 5800 (its picture), anything else goes to RLOG, as does a connection that says nothing for 0.7 s (AdvantageScope sends its first heartbeat within half a second; a browser sends its request at once). The Limelight web UI's picture and EclipseDashboard's preview keep working while AdvantageScope is connected. Without a Diagnostics OpMode running the tunnel, a browser on 5800 gets the text "Limelight tunnel not active: start a Diagnostics OpMode"; with DiagServer disabled, AdvantageScope's connection is closed (it keeps retrying).
-
-What to expect:
-
-- **One view per OpMode.** A connection shows one log from its INIT. After STOP the finished run stays on screen (keepalives, no new values). At the next OpMode's INIT the robot closes the connection; AdvantageScope reconnects by itself within about a second and starts a fresh view at time 0, the new file's clock. Connecting between OpModes waits for the next INIT.
-- **Times are the file's**: seconds since the log opened, so the live view and the downloaded `.wpilog` line up.
-- **No cost in the loop**, as for protocol 3: the server's thread reads each channel's latest value 50 times a second and sends only what changed. Events are sent at their own time. A value set and reset between two samples is only in the file.
-- **What is sent**: every channel (poses as `struct:Pose2d` and pose arrays as `struct:Pose2d[]`, with their `/.schema/struct:*` schemas, as AdvantageKit sends them; at most 1365 poses per array), tunables' values, `/Events`, `/Metadata/*`, `/DriverStation/Enabled`, `/DriverStation/Autonomous`, `/DriverStation/AllianceStation` and `/SystemStats/EpochTimeMicros` (once a second). Texts over 32767 bytes are cut (RLOG's limit). RLOG only sends: change tunables with a protocol-3 dashboard.
-- **Several laptops**: up to 8 at once. A slow one loses frames, then gets the whole current state again; the robot never waits. A client that sends nothing for 3 s is disconnected (AdvantageScope sends a heartbeat every half second, and reconnects when its link drops).
-- **Another port (advanced)**: `rlog.port=<port>` in `/sdcard/FIRST/diaglib/settings.properties` (then restart the robot app) puts RLOG on a port of its own, not shared; AdvantageScope then needs the same `rlogPort` in its `prefs.json` (its Preferences window has no field for it). This is also the way out if a future AdvantageScope ever sends something that looks like an HTTP method first. If the port is busy the server says so in its status and retries every 2 s; the protocol-3 server is not affected.
-- **From code**: `RlogServer.get().status()` (for example `on: TCP 5800 (shared with Limelight), 1 client`).
-
+`./gradlew :diaglib:testDebugUnitTest` runs the unit tests (host JVM; the socket tests need local sockets).
+Releasing: [docs/RELEASE.md](docs/RELEASE.md). Changes: [CHANGELOG.md](CHANGELOG.md). License: BSD 3-Clause
+([LICENSE](LICENSE)).

@@ -440,12 +440,14 @@ From a terminal: `nc 192.168.43.1 5599`, then type `HOWDY`.
 | Version 2 | Version 3 |
 | --- | --- |
 | One server per OpMode, from the YAML schema | One server per app, fed from the attached `MatchLog`; enabled by an OpMode, off by default |
-| `DESCRIBE {protocol_version, max_rate_hz, fields, graphs, controls, cameras}` | `DESCRIBE {protocol_version, diaglib, revision, max_rate_hz, run, channels, tunables, cameras}`; pushed again with a new `revision` |
+| `DESCRIBE {protocol_version, max_rate_hz, fields, graphs, controls, cameras}` | `DESCRIBE {protocol_version, diaglib, revision, max_rate_hz, run, channels, tunables, cameras}` (tunables with `kind`, limits, `initial`, `value`); pushed again with a new `revision` |
 | `HELLO`, `FIELDS`, `LISTCFG` | Removed (`ERR unknown`) |
 | `DATA v1,v2,...` | `DATA t,v1,v2,...` with the robot time first |
 | `SET` → `OK` / `ERR invalid` / `ERR no-config` / `ERR bad-format` | `OK` / `ERR unknown` / `ERR invalid` / `ERR range` / `ERR readonly`; accepted values are logged |
 | Unknown `SUB` names were left out of `DATA` | They are kept as empty columns |
 | — | `EVENT`, `TUNE`, `RUN`, `DROPPED` pushes; `LOGS`, `GETLOG`, `DELLOG`, `PING` |
+| `registerDouble` controls only | Tunables, and commands for values sent again and again |
+| — | Pose arrays (`struct:Pose2d[]`), SDK warning/error events |
 
 ## AdvantageScope (RLOG)
 
