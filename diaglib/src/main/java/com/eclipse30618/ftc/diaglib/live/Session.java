@@ -314,6 +314,17 @@ final class Session implements LiveHub.Client {
             Json.str(Json.key(b, "phase"), d.log.phaseName());
             Json.str(Json.key(b, "started"), orEmpty(info.get("started")));
             Json.str(Json.key(b, "file"), d.log.file().getName());
+            Boolean auto = d.log.autonomous();
+            if (auto != null) Json.str(Json.key(b, "mode"), auto ? "AUTONOMOUS" : "TELEOP");
+            // The rest of the run information (git, tree, program, robot.* outline, ...) as in the log header.
+            for (java.util.Map.Entry<String, String> e : info.values().entrySet()) {
+                String k = e.getKey();
+                if (k.equals("alliance") || k.equals("build") || k.equals("started") || k.equals("opMode")
+                        || k.equals("mode")) {
+                    continue;
+                }
+                Json.str(Json.key(b, k), orEmpty(e.getValue()));
+            }
             b.append('}');
         }
         Json.key(b, "channels").append('[');

@@ -40,7 +40,8 @@ public final class SessionTest {
     }
 
     private MatchLog open() {
-        log = MatchLog.open(tmp.getRoot(), "Qual2 TeleOp", RunInfo.of("RED", "b42"));
+        log = MatchLog.open(tmp.getRoot(), "Qual2 TeleOp", RunInfo.of("RED", "b42")
+                .with("mode", "TELEOP").with("robot.name", "Helios").with("robot.aheadIn", "6.61"));
         return log;
     }
 
@@ -88,6 +89,9 @@ public final class SessionTest {
         assertEquals("INIT", run.getString("phase"));
         assertEquals(log.info().get("started"), run.getString("started"));
         assertEquals(log.file().getName(), run.getString("file"));
+        assertEquals("TELEOP", run.getString("mode"));                 // for live Auto/TeleOp shading
+        assertEquals("Helios", run.getString("robot.name"));          // the rest of the run information
+        assertEquals("6.61", run.getString("robot.aheadIn"));         // e.g. the robot outline
 
         JSONArray ch = d.getJSONArray("channels");
         String[] names = {"/Robot/Phase", "/Turret/AngleDeg", "/Shot/Ready", "/Auto/Step", "/Shot/Mode", "/Odometry/Robot", "/Shooter/P"};

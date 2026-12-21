@@ -190,7 +190,11 @@ A change of a value (a tunable, the phase) does not change the revision: `TUNE` 
     "build": "b42",
     "phase": "INIT",
     "started": "2026-12-20T14:03:11.250-0800",
-    "file": "2026_12_20__14_03_11__Qual2_TeleOp.wpilog"
+    "file": "2026_12_20__14_03_11__Qual2_TeleOp.wpilog",
+    "mode": "TELEOP",
+    "git": "77833d9ed75d",
+    "robot.name": "Helios",
+    "robot.aheadIn": "6.61"
   },
   "channels": [
     {"name": "/Robot/Phase", "type": "string", "unit": "", "group": "Robot", "policy": "on change"},
@@ -222,6 +226,8 @@ A change of a value (a tunable, the phase) does not change the revision: `TUNE` 
 | `run` | The attached log, or `null` between OpModes (then `channels` and `tunables` are empty) |
 | `run.opMode` | The Driver Station name of the OpMode |
 | `run.alliance`, `run.build` | From the OpMode's `RunInfo` (`""` if not given) |
+| `run.mode` | `"AUTONOMOUS"` or `"TELEOP"` (the same as `/DriverStation/Autonomous` in the file); missing when unknown |
+| other `run.*` keys | The rest of the log header's run information as strings, e.g. `git`, `tree`, `program`, and a robot outline: `robot.name`, `robot.aheadIn`, `robot.behindIn`, `robot.leftIn`, `robot.rightIn` (inches from the pose point to the outline ahead of / behind / left / right of the heading) |
 | `run.phase` | `/Robot/Phase` now: `INIT`, `RUN`, `STOP` or the code's own |
 | `run.started` | When the log opened (ISO 8601 with offset) |
 | `run.file` | The log's file name, usable with `GETLOG` |
