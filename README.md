@@ -207,6 +207,8 @@ Disable DiagServer before competition.** The match log is written either way.
 - **No cost in the loop.** The servers' own low-priority thread reads each channel's latest value at the
   rate a client asked for. The OpMode only hands events, tune changes and phase changes to a bounded
   lock-free queue; a slow client loses data, never the robot.
+- **Connect any time.** A dashboard that connects in the middle of a run gets the run's latest 200 events
+  right after `DESCRIBE`, so it still shows START, the Tune changes and your events from before it came.
 - **From code**, if you need it: `LiveServer.enabled()`, `LiveServer.setEnabled(on)`,
   `LiveServer.get().status()` and `RlogServer.get().status()`.
 

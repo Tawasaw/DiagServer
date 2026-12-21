@@ -32,6 +32,9 @@ YAML-schema bus of 0.5 and protocol version 2 are gone.
   **Disable DiagServer** OpModes (remembered, **off by default**). `DESCRIBE` with a revision, `SUB`, `SET`,
   `EVENT`/`TUNE`/`RUN`/`DROPPED` pushes, `LOGS`/`GETLOG`/`DELLOG` to download and delete logs, `PING`.
   See [docs/protocol.md](docs/protocol.md).
+- **Events for late clients**: after the `DESCRIBE` that answers `HOWDY`, the attached log's latest 200 events
+  as ordinary `EVENT` lines with their original times, so a dashboard that connects mid-run sees what came
+  before (a reconnect may repeat an event; time and text identify it). Kept on the server's thread.
 - **AdvantageScope live** (`RlogServer`): AdvantageKit's RLOG on TCP 5800, AdvantageScope's default, shared
   with the Limelight tunnel's 5800 (`SharedPort`).
 - An AdvantageScope layout template, [docs/advantagescope/](docs/advantagescope/).

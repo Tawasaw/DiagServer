@@ -80,10 +80,12 @@ final class Session implements LiveHub.Client {
         error("invalid", "line too long");
     }
 
+    /** DESCRIBE, then the run's latest events (for a client connecting mid-run), then the pushes start. */
     private void howdy() {
         synchronized (hub.lock) {
             greeted = true;
             out.send(describe(hub.description(), hub.maxRateHz()));
+            for (LiveHub.Push p : hub.recentEvents()) out.push(event(p));
         }
     }
 
@@ -232,7 +234,7 @@ final class Session implements LiveHub.Client {
         if (!greeted) return;
         switch (p.kind) {
             case EVENT:
-                out.push("EVENT " + p.micros + " " + oneLine(p.text));
+                out.push(event(p));
                 break;
             case TUNE:
                 out.send("TUNE " + p.tunable.name() + "=" + p.value);
@@ -371,6 +373,10 @@ final class Session implements LiveHub.Client {
         }
         b.append(']');
         return b.append('}').toString();
+    }
+
+    static String event(LiveHub.Push p) {
+        return "EVENT " + p.micros + " " + oneLine(p.text);
     }
 
     static String run(MatchLog log, String phase) {

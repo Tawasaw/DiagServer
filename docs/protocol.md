@@ -71,7 +71,7 @@ diaglib 1.0.0; see [Changes from version 2](#changes-from-version-2). A client t
 
 | Command | Reply | Notes |
 | --- | --- | --- |
-| `HOWDY` | `DESCRIBE {json}` | Also starts the pushes (`EVENT`, `TUNE`, `RUN`, `DESCRIBE`) to this client. Send it first. |
+| `HOWDY` | `DESCRIBE {json}` | Then the run's latest events (see [Connecting mid-run](#connecting-mid-run)), and starts the pushes (`EVENT`, `TUNE`, `RUN`, `DESCRIBE`) to this client. Send it first. |
 | `SUB ALL [rate=N]` | `OK` | `DATA` with every channel, in `DESCRIBE` order. |
 | `SUB name1,name2,... [rate=N]` | `OK` | `DATA` with these channels, in this order. |
 | `SUB NONE` | `OK` | Stops `DATA`. |
@@ -163,6 +163,22 @@ twice a second.
 - `TUNE`: the value is formatted like a DATA double (Java `Double.toString`: `0.012`, `1.0E-4`).
 - `RUN`: JSON with `opMode` and `phase`. The phase at the moment of a `DESCRIBE` is in its `run.phase`.
 - Pushes go only to clients that have sent `HOWDY`, except `DATA` (after `SUB`) and `DROPPED`.
+
+### Connecting mid-run
+
+Right after the `DESCRIBE` that answers `HOWDY`, the robot sends the attached log's **latest events, up to
+200**, as ordinary `EVENT` lines with their original times, oldest first; then the live pushes follow. So a
+dashboard that connects (or reconnects) in the middle of a run still sees START, the Tune changes and the
+OpMode's events from before it came. Nothing marks them as old: they are the same lines a client connected
+all along got.
+
+- They belong to the log in that `DESCRIBE`; with `"run": null` there are none. The list is emptied when the
+  log detaches and starts again with the next one.
+- Every `HOWDY` sends them again, so a client that reconnects, or sends `HOWDY` twice, may see an event twice.
+  An event's time and text identify it: drop an `EVENT` whose time and text you already have.
+- Each event comes once from either the list or the live pushes, never both, on one connection after one
+  `HOWDY`. They count against the client's queue like any `EVENT` (droppable, see [Slow clients](#slow-clients)).
+- The robot loop does nothing extra: the server keeps the list on its own thread as it sends events out.
 
 ### When DESCRIBE is pushed
 
@@ -423,6 +439,18 @@ A command (a heartbeat every 100 ms, then nothing):
 < OK
   (no more SETs)
 < EVENT 8090332 Command /Lab/Heartbeat: stopped
+```
+
+Connecting in the middle of a run (the earlier events follow the `DESCRIBE`):
+
+```text
+> HOWDY
+< DESCRIBE {"protocol_version":3,...,"run":{"opMode":"Qual2 TeleOp",...,"phase":"RUN",...},...}
+< EVENT 5120336 START
+< EVENT 6002113 Tune: /Shooter/P = 0.012 (was 0.01)
+< EVENT 9310442 Support: pose reset in the audience-wall corner
+  (from here on, live pushes)
+< EVENT 9874001 Shot: 1
 ```
 
 STOP, then the next OpMode (the subscription carries over):
