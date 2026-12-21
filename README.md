@@ -108,6 +108,12 @@ log.event("Support", "pose reset in the audience-wall corner");   // on /Events,
   Pass one as the last argument: `Policy.EVERY_LOOP`, `Policy.ON_CHANGE` (the first call always writes), or
   `Policy.maxHz(n)` (at most n writes a second; keep calling `set()` every loop and the latest gets written).
   Example: `log.number("/Vision/RangeIn", "in", Policy.maxHz(20))`.
+- **Decimals** (optional, a display hint): `log.number("/Init/Pinpoint/YawScalar", "").decimals(6)` asks
+  dashboards to show 6 digits after the point. It returns the handle, so chain it onto the declaration; values
+  are still logged in full. Numbers, poses, pose arrays, tunables and commands have it (0 to 15). It goes into
+  the entry's metadata (`{"unit":"","policy":"every loop","decimals":6}`) and the live `DESCRIBE`. Call it right
+  where you declare the channel: the start record then carries it; later, the file gets a WPILOG set-metadata
+  record instead.
 - **Poses** are WPILib's `Pose2d` struct, AdvantageScope's convention: x and y in meters, heading in radians
   counter-clockwise. A pose array (`struct:Pose2d[]`) is the structs back to back; use it for a planned path,
   Auto targets or the tags a camera sees. AdvantageScope draws both on its 2D and 3D fields.
@@ -123,7 +129,8 @@ log.tunable("/Shooter/P", "", 0, 1, () -> shooterP, v -> shooterP = v);
 
 A tunable is a number a dashboard may change while the OpMode runs, within `[min, max]`. Its starting value
 and every change are logged (each change also as a `Tune: /Shooter/P = 0.015 (was 0.012)` event), and the
-final values are listed in the STOP event. Changes are accepted only while the live server is enabled; with
+final values are listed in the STOP event. Event text writes numbers without float noise
+(`MatchLog.format(v)`: `0.05`, not 0.0500030517578125; `4500`, not 4500.0); the file keeps the exact value. Changes are accepted only while the live server is enabled; with
 it off, tunables are read-only. Nothing is saved: write the values you like back into your code. If your code
 changes the value itself, call `tunable.sync()` to log it.
 
@@ -200,6 +207,8 @@ Disable DiagServer before competition.** The match log is written either way.
 - **No cost in the loop.** The servers' own low-priority thread reads each channel's latest value at the
   rate a client asked for. The OpMode only hands events, tune changes and phase changes to a bounded
   lock-free queue; a slow client loses data, never the robot.
+- **Connect any time.** A dashboard that connects in the middle of a run gets the run's latest 200 events
+  right after `DESCRIBE`, so it still shows START, the Tune changes and your events from before it came.
 - **From code**, if you need it: `LiveServer.enabled()`, `LiveServer.setEnabled(on)`,
   `LiveServer.get().status()` and `RlogServer.get().status()`.
 

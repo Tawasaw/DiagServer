@@ -1,6 +1,7 @@
 package com.eclipse30618.ftc.diaglib.live;
 
 import com.eclipse30618.ftc.diaglib.log.MatchLog;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -26,6 +27,8 @@ public final class LiveHub implements MatchLog.Watcher, MatchLog.Listener {
     /** ...or this long after the first change, whichever comes first. */
     static final long MAX_SETTLE_NS = 500_000_000L;
     static final int PUSH_CAPACITY = 4096;
+    /** How many of the described log's latest events a client gets after its {@code HOWDY}. */
+    static final int RECENT_EVENTS = 200;
 
     /** What clients are told: immutable, replaced (with {@code revision + 1}) when anything in it changes. */
     public static final class Description {
@@ -107,6 +110,7 @@ public final class LiveHub implements MatchLog.Watcher, MatchLog.Listener {
     private volatile boolean tuning;
     private volatile boolean watching;
     private Description described;                       // under lock
+    private final ArrayDeque<Push> recent = new ArrayDeque<>();   // under lock: described.log's latest events
     private boolean pending;                             // under lock: a change waits to be described
     private long pendingSince, lastChangeAt;             // under lock
     private Object pendingLog, pendingChannels;          // under lock: the last differing state seen
@@ -176,6 +180,17 @@ public final class LiveHub implements MatchLog.Watcher, MatchLog.Listener {
     /** Events, tune and phase changes the robot loop could not hand over (the hub's queue was full). */
     public long pushesDropped() { return pushesDropped.get(); }
 
+    /**
+     * The described log's latest events (at most {@link #RECENT_EVENTS}), oldest first, for a client that
+     * connects in the middle of a run. Kept on the hub's thread as events are fanned out; emptied when the
+     * described log changes. Hold {@link #lock} to keep it consistent with {@link #description()}.
+     */
+    public List<Push> recentEvents() {
+        synchronized (lock) {
+            return new ArrayList<>(recent);
+        }
+    }
+
     /** The description clients have been told (hold {@link #lock} to keep it while replying). */
     public Description description() {
         synchronized (lock) {
@@ -217,6 +232,10 @@ public final class LiveHub implements MatchLog.Watcher, MatchLog.Listener {
                 if (p.log != described.log) {
                     if (p.log != attached) continue;            // from a log no longer shown
                     describe(nowNanos);                         // the new log speaks: describe it first
+                }
+                if (p.kind == Push.Kind.EVENT) {
+                    if (recent.size() >= RECENT_EVENTS) recent.removeFirst();
+                    recent.addLast(p);
                 }
                 for (Client c : clients) {
                     try {
@@ -272,6 +291,7 @@ public final class LiveHub implements MatchLog.Watcher, MatchLog.Listener {
         List<MatchLog.Channel> channels = log == null ? Collections.<MatchLog.Channel>emptyList() : log.channels();
         boolean readonly = log == null || !log.tuningAllowed() || !log.isOpen();
         int cameras = LiveCameras.version();                  // before the list: a change in between re-describes
+        if (log != described.log) recent.clear();              // another log (or none): its events aren't ours
         described = new Description(described.revision + 1, log, channels, readonly, LiveCameras.list(), cameras);
         pending = false;
         pendingLog = pendingChannels = null;

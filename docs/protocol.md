@@ -71,7 +71,7 @@ diaglib 1.0.0; see [Changes from version 2](#changes-from-version-2). A client t
 
 | Command | Reply | Notes |
 | --- | --- | --- |
-| `HOWDY` | `DESCRIBE {json}` | Also starts the pushes (`EVENT`, `TUNE`, `RUN`, `DESCRIBE`) to this client. Send it first. |
+| `HOWDY` | `DESCRIBE {json}` | Then the run's latest events (see [Connecting mid-run](#connecting-mid-run)), and starts the pushes (`EVENT`, `TUNE`, `RUN`, `DESCRIBE`) to this client. Send it first. |
 | `SUB ALL [rate=N]` | `OK` | `DATA` with every channel, in `DESCRIBE` order. |
 | `SUB name1,name2,... [rate=N]` | `OK` | `DATA` with these channels, in this order. |
 | `SUB NONE` | `OK` | Stops `DATA`. |
@@ -164,6 +164,22 @@ twice a second.
 - `RUN`: JSON with `opMode` and `phase`. The phase at the moment of a `DESCRIBE` is in its `run.phase`.
 - Pushes go only to clients that have sent `HOWDY`, except `DATA` (after `SUB`) and `DROPPED`.
 
+### Connecting mid-run
+
+Right after the `DESCRIBE` that answers `HOWDY`, the robot sends the attached log's **latest events, up to
+200**, as ordinary `EVENT` lines with their original times, oldest first; then the live pushes follow. So a
+dashboard that connects (or reconnects) in the middle of a run still sees START, the Tune changes and the
+OpMode's events from before it came. Nothing marks them as old: they are the same lines a client connected
+all along got.
+
+- They belong to the log in that `DESCRIBE`; with `"run": null` there are none. The list is emptied when the
+  log detaches and starts again with the next one.
+- Every `HOWDY` sends them again, so a client that reconnects, or sends `HOWDY` twice, may see an event twice.
+  An event's time and text identify it: drop an `EVENT` whose time and text you already have.
+- Each event comes once from either the list or the live pushes, never both, on one connection after one
+  `HOWDY`. They count against the client's queue like any `EVENT` (droppable, see [Slow clients](#slow-clients)).
+- The robot loop does nothing extra: the server keeps the list on its own thread as it sends events out.
+
 ### When DESCRIBE is pushed
 
 The description has a `revision` that goes up by one whenever any of these change:
@@ -199,6 +215,7 @@ A change of a value (a tunable, the phase) does not change the revision: `TUNE` 
   "channels": [
     {"name": "/Robot/Phase", "type": "string", "unit": "", "group": "Robot", "policy": "on change"},
     {"name": "/Turret/AngleDeg", "type": "double", "unit": "deg", "group": "Turret", "policy": "every loop"},
+    {"name": "/Init/Pinpoint/YawScalar", "type": "double", "unit": "", "group": "Init", "policy": "every loop", "decimals": 6},
     {"name": "/Shot/Ready", "type": "boolean", "unit": "", "group": "Shot", "policy": "on change"},
     {"name": "/Odometry/Robot", "type": "struct:Pose2d", "unit": "m", "group": "Odometry", "policy": "every loop"},
     {"name": "/Auto/Path", "type": "struct:Pose2d[]", "unit": "m", "group": "Auto", "policy": "on change"},
@@ -236,6 +253,7 @@ A change of a value (a tunable, the phase) does not change the revision: `TUNE` 
 | `channels[].unit` | Free text (`deg`, `in`, `m` for poses), `""` if none |
 | `channels[].group` | The first part of the name (`/Turret/AngleDeg` is in `Turret`); `""` for a name with no `/` inside. Dashboards draw one chart per group by default |
 | `channels[].policy` | When the file gets a value: `every loop`, `on change` or `max N Hz`. Live `DATA` is sampled regardless |
+| `channels[].decimals` | Only when the OpMode set one (`.decimals(n)`): show the value with `n` digits after the point (0–15). A display hint; `DATA` and the file keep every digit. The same `decimals` is in the WPILOG entry's metadata JSON |
 | `tunables` | The live-editable numbers and the commands, in declaration order (each is also in `channels`) |
 | `tunables[].kind` | `number` (an ordinary tunable: every change logged and pushed as `TUNE`) or `command` (see [Commands](#commands)) |
 | `tunables[].min`, `max` | Inclusive limits (`null` for an infinite limit) |
@@ -289,6 +307,12 @@ Besides the OpMode's own `log.event(tag, message)`, `/Events` (and so `EVENT`) g
 | `Command <name>: started`, `Command <name>: stopped` | See [Commands](#commands) |
 | `SDK warning: <text>`, `SDK warning cleared` | The SDK's global warning (what the Driver Station shows in yellow) changed |
 | `SDK error: <text>` | The SDK's global error (the Driver Station's red message) changed to a new text |
+
+Numbers in these texts (`Tune`, `STOP`) are written without float noise (`MatchLog.format`): a value that is
+exactly a `float`, or on the REV Hub's 16.16 fixed-point grid (multiples of 1/65536, how PIDF gains come
+back), is the shortest decimal it stands for (`0.0500030517578125` is `0.05`, `12.199996948242188` is `12.2`);
+any other double is its shortest round-trip form (`0.012`, `0.3333333333333333`); whole numbers have no
+`.0` (`4500`); `NaN`, `Infinity`, `-Infinity`. The file and the `TUNE` line keep the exact value.
 
 The SDK status is polled about once a second on the log's own background thread, never in the robot loop,
 whether or not the live server is on, and once more at STOP. Its text is also on the channels
@@ -415,6 +439,18 @@ A command (a heartbeat every 100 ms, then nothing):
 < OK
   (no more SETs)
 < EVENT 8090332 Command /Lab/Heartbeat: stopped
+```
+
+Connecting in the middle of a run (the earlier events follow the `DESCRIBE`):
+
+```text
+> HOWDY
+< DESCRIBE {"protocol_version":3,...,"run":{"opMode":"Qual2 TeleOp",...,"phase":"RUN",...},...}
+< EVENT 5120336 START
+< EVENT 6002113 Tune: /Shooter/P = 0.012 (was 0.01)
+< EVENT 9310442 Support: pose reset in the audience-wall corner
+  (from here on, live pushes)
+< EVENT 9874001 Shot: 1
 ```
 
 STOP, then the next OpMode (the subscription carries over):

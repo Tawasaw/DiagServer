@@ -139,4 +139,23 @@ public final class LogRingTest {
         ring.close();
         assertNotNull(ring.error());
     }
+
+    @Test public void metadataChangesReplaceAnUnwrittenStartOrFollowAWrittenOne() throws Exception {
+        LogRing ring = ring("m.wpilog", "");
+        int a = ring.start("/a", WpiLogWriter.DOUBLE, "{\"unit\":\"\"}");
+        ring.putDouble(a, 1, 1000);
+        long until = System.nanoTime() + 2_000_000_000L;
+        while (ring.written() < 1 && System.nanoTime() < until) Thread.sleep(1);
+        assertEquals(1, ring.written());                                  // /a's start is in the file
+        ring.metadata(a, "{\"unit\":\"\",\"decimals\":3}");
+        ring.metadata(a, "{\"unit\":\"\",\"decimals\":4}");             // unwritten change: replaced
+        ring.putDouble(a, 2, 2000);
+        ring.close();
+        ring.metadata(a, "{\"closed\":true}");                             // ignored once closing
+        WpiLogTestReader r = new WpiLogTestReader(ring.file().toPath());
+        WpiLogTestReader.Entry e = r.entries.get("/a");
+        assertTrue(e.metadataChanges >= 1 && e.metadataChanges <= 2);
+        assertEquals("{\"unit\":\"\",\"decimals\":4}", e.metadata);
+        assertEquals(2, r.named("/a").size());
+    }
 }

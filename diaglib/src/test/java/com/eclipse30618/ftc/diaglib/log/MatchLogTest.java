@@ -193,6 +193,53 @@ public final class MatchLogTest {
         assertTrue(events.get(events.size() - 1).asString().endsWith("; /Shooter/P = 0.7"));
     }
 
+    @Test public void formatPrintsNumbersWithoutFloatNoise() {
+        assertEquals("0.05", MatchLog.format(0.0500030517578125));           // the Hub's 16.16: 3277/65536
+        assertEquals("12.2", MatchLog.format(12.199996948242188));           // 799539/65536
+        assertEquals("0.05", MatchLog.format(0.05f));                        // a float: 0.05000000074505806
+        assertEquals("2.95", MatchLog.format(2.95f));
+        assertEquals("12.2", MatchLog.format(12.2f));
+        assertEquals("4500", MatchLog.format(4500.0));                       // whole numbers: no ".0"
+        assertEquals("-3", MatchLog.format(-3.0));
+        assertEquals("0", MatchLog.format(0.0));
+        assertEquals("0", MatchLog.format(-0.0));
+        assertEquals("NaN", MatchLog.format(Double.NaN));
+        assertEquals("Infinity", MatchLog.format(Double.POSITIVE_INFINITY));
+        assertEquals("-Infinity", MatchLog.format(Double.NEGATIVE_INFINITY));
+        assertEquals("0.012", MatchLog.format(0.012));                       // a plain double: shortest round trip
+        assertEquals("1.00146", MatchLog.format(1.00146));
+        assertEquals("1.001460123", MatchLog.format(1.001460123));           // real digits stay
+        assertEquals("-0.25", MatchLog.format(-0.25));
+        assertEquals("0.3333333333333333", MatchLog.format(1.0 / 3));
+        assertEquals("0.30000000000000004", MatchLog.format(0.1 + 0.2));     // a double's own rounding is kept
+        assertEquals("0.0000123", MatchLog.format(0.0000123));               // plain, not 1.23E-5
+        assertEquals("0.00001526", MatchLog.format(0x1p-16));                // on the grid but tiny: not 0.00002
+        assertEquals("1.5E-8", MatchLog.format(1.5e-8));
+        assertEquals("123456789.123", MatchLog.format(123456789.123));
+        assertEquals("100000000000000000000", MatchLog.format(1e20));
+        for (double v : new double[] {0.012, 1.0 / 3, 0.1 + 0.2, 1.001460123, 1.5e-8, Math.PI, -1e-300, Double.MAX_VALUE}) {
+            assertEquals(v, Double.parseDouble(MatchLog.format(v)), 0);      // plain doubles round-trip exactly
+        }
+    }
+
+    @Test public void tuneEventsAndTheStopSummaryUseFormat() throws Exception {
+        MatchLog log = open();
+        final double[] f = {12.199996948242188}, rpm = {4400}, kp = {0.05f};
+        MatchLog.Tunable tf = log.tunable("/Shooter/F", "", 0, 100, () -> f[0], v -> f[0] = v);
+        MatchLog.Tunable tr = log.tunable("/Shooter/Rpm", "rpm", 0, 6000, () -> rpm[0], v -> rpm[0] = v);
+        log.tunable("/Shooter/P", "", 0, 1, () -> kp[0], v -> kp[0] = v);
+        log.allowTuning(true);
+        assertEquals(MatchLog.Tunable.Result.OK, tf.apply(12.5));
+        assertEquals(MatchLog.Tunable.Result.OK, tr.apply(4500));
+        f[0] = 0.0500030517578125;
+        log.close();
+        List<WpiLogTestReader.Record> events = read(log).named(MatchLog.EVENTS);
+        assertEquals("Tune: /Shooter/F = 12.5 (was 12.2)", events.get(0).asString());
+        assertEquals("Tune: /Shooter/Rpm = 4500 (was 4400)", events.get(1).asString());
+        String stop = events.get(events.size() - 1).asString();
+        assertTrue(stop, stop.endsWith("; /Shooter/F = 0.05; /Shooter/Rpm = 4500; /Shooter/P = 0.05"));
+    }
+
     @Test public void closeWritesThePhaseTotalsAndAStopEvent() throws Exception {
         MatchLog log = open();
         MatchLog.Number n = log.number("/x", "");
@@ -227,6 +274,62 @@ public final class MatchLogTest {
             assertTrue(expected.getMessage().contains("/x"));
         }
         log.close();
+    }
+
+    @Test public void decimalsIsADisplayHintInTheChannelsMetadata() throws Exception {
+        MatchLog log = open();
+        MatchLog.Number yaw = log.number("/Init/Pinpoint/YawScalar", "").decimals(6);
+        MatchLog.Number plain = log.number("/Turret/TargetDeg", "deg");
+        MatchLog.Pose pose = log.pose("/Odometry/Robot").decimals(3);
+        MatchLog.Poses path = log.poses("/Auto/Path").decimals(2);
+        final double[] p = {0.2};
+        MatchLog.Tunable t = log.tunable("/Shooter/P", "", 0, 1, () -> p[0], v -> p[0] = v).decimals(4);
+        MatchLog.Command c = log.command("/Lab/Beat", "", 0, 10, v -> {}).decimals(0);
+        MatchLog.Number wide = log.number("/Wide", "").decimals(99);       // clamped, never throws
+        assertSame(yaw, log.number("/Init/Pinpoint/YawScalar", ""));
+        assertEquals(6, yaw.decimals());
+        assertEquals(-1, plain.decimals());
+        assertEquals(MatchLog.Channel.MAX_DECIMALS, wide.decimals());
+        assertEquals(0, log.number("/Narrow", "").decimals(-3).decimals());
+        yaw.set(1.00146);
+        pose.set(1, 2, 3);
+        log.close();
+        WpiLogTestReader r = read(log);
+        assertEquals("{\"unit\":\"\",\"policy\":\"every loop\",\"decimals\":6}",
+                r.entries.get("/Init/Pinpoint/YawScalar").metadata);
+        assertEquals("{\"unit\":\"deg\",\"policy\":\"every loop\"}", r.entries.get("/Turret/TargetDeg").metadata);
+        assertEquals(3, new JSONObject(r.entries.get("/Odometry/Robot").metadata).getInt("decimals"));
+        assertEquals(2, new JSONObject(r.entries.get("/Auto/Path").metadata).getInt("decimals"));
+        assertEquals(4, new JSONObject(r.entries.get("/Shooter/P").metadata).getInt("decimals"));
+        assertEquals(0, new JSONObject(r.entries.get("/Lab/Beat").metadata).getInt("decimals"));
+        assertEquals("max 1 Hz", new JSONObject(r.entries.get("/Lab/Beat").metadata).getString("policy"));
+        assertEquals(1.00146, r.only("/Init/Pinpoint/YawScalar").asDouble(), 0);   // the value is kept in full
+        assertEquals(4, t.decimals());
+        assertEquals(0, c.decimals());
+    }
+
+    /** Whether the part of the file saved so far has started {@code name}. */
+    private static boolean saved(MatchLog log, String name) {
+        try {
+            return read(log).entries.containsKey(name);
+        } catch (Exception notYet) {
+            return false;                                                  // nothing saved yet
+        }
+    }
+
+    @Test public void decimalsSetAfterTheStartWasWrittenFollowsAsASetMetadataRecord() throws Exception {
+        MatchLog log = open();
+        MatchLog.Number n = log.number("/Late", "in");
+        n.set(1);
+        long until = System.nanoTime() + 2_000_000_000L;
+        while (!saved(log, "/Late") && System.nanoTime() < until) Thread.sleep(20);   // saved every 250 ms
+        assertTrue(saved(log, "/Late"));
+        n.decimals(2);
+        n.decimals(2);                                                     // the same again: nothing more
+        log.close();
+        WpiLogTestReader.Entry e = read(log).entries.get("/Late");
+        assertEquals("{\"unit\":\"in\",\"policy\":\"every loop\",\"decimals\":2}", e.metadata);
+        assertEquals(1, e.metadataChanges);
     }
 
     @Test public void channelsAreListedInOrderWithTheirGroup() {

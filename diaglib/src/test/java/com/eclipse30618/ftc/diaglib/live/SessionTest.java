@@ -123,6 +123,21 @@ public final class SessionTest {
         assertFalse(p.getBoolean("readonly"));
     }
 
+    @Test public void describeGivesDecimalsOnlyForChannelsThatSetThem() throws Exception {
+        open();
+        log.number("/Init/Pinpoint/YawScalar", "").decimals(6);
+        log.number("/Turret/AngleDeg", "deg");
+        log.pose("/Odometry/Robot").decimals(3);
+        Fake.settle(hub, log.startNanos() + 1_000_000);
+        String line = a.reply("HOWDY");
+        assertTrue(line, line.contains("{\"name\":\"/Init/Pinpoint/YawScalar\",\"type\":\"double\",\"unit\":\"\",\"group\":\"Init\",\"policy\":\"every loop\",\"decimals\":6}"));
+        JSONArray ch = describe(line).getJSONArray("channels");
+        assertEquals(6, ch.getJSONObject(1).getInt("decimals"));
+        assertFalse(ch.getJSONObject(2).has("decimals"));
+        assertEquals(3, ch.getJSONObject(3).getInt("decimals"));
+        assertFalse(ch.getJSONObject(0).has("decimals"));
+    }
+
     @Test public void initialStaysTheDeclaredValueWhileValueFollowsChanges() throws Exception {
         openFull();
         assertEquals("OK", a.reply("SET /Shooter/P=0.5"));
@@ -522,6 +537,70 @@ public final class SessionTest {
         assertTrue(micros >= before && micros <= after);
         assertEquals("Support: pose reset  in the corner", parts[2]);
         assertTrue(out.get(1), out.get(1).matches("EVENT \\d+ Fault"));
+    }
+
+    @Test public void aClientConnectingMidRunGetsTheRunsEventsAfterTheDescribe() throws Exception {
+        long t = openFull();
+        a.reply("HOWDY");
+        a.drain();
+        log.event("START", "");
+        log.event("Support", "pose reset");
+        log.event("Shot", "1");
+        hub.tick(t + 1);
+        List<String> live = a.drain();
+        assertEquals(3, live.size());
+
+        Fake late = new Fake(hub, tmp.getRoot());
+        List<String> out = late.say("HOWDY");
+        assertEquals(4, out.size());
+        describe(out.get(0));                                            // the reply first
+        assertEquals(live, out.subList(1, 4));                           // then the same lines: text and time
+        assertTrue(out.get(1), out.get(1).matches("EVENT \\d+ START"));
+        assertEquals(3, late.droppable.size());                          // ordinary EVENT lines (droppable)
+
+        log.event("Shot", "2");                                          // not fanned out yet: not in the backlog
+        assertEquals(4, late.say("HOWDY").size());                       // a second HOWDY repeats them
+        late.drain();
+        hub.tick(t + 2);
+        List<String> next = late.drain();                                // then live pushes, each once
+        assertEquals(1, next.size());
+        assertTrue(next.get(0), next.get(0).endsWith(" Shot: 2"));
+    }
+
+    @Test public void theEventBacklogKeepsTheLatestTwoHundred() {
+        long t = openFull();
+        for (int i = 0; i < LiveHub.RECENT_EVENTS + 50; i++) log.event("Spam", "" + i);
+        hub.tick(t + 1);
+        List<String> out = a.say("HOWDY");
+        assertEquals(1 + LiveHub.RECENT_EVENTS, out.size());
+        for (int i = 0; i < LiveHub.RECENT_EVENTS; i++) {
+            assertTrue(out.get(1 + i), out.get(1 + i).endsWith(" Spam: " + (50 + i)));
+        }
+        long last = -1;
+        for (String line : out.subList(1, out.size())) {
+            long micros = Long.parseLong(line.split(" ")[1]);
+            assertTrue(micros >= last);
+            last = micros;
+        }
+    }
+
+    @Test public void theEventBacklogIsClearedWhenTheLogDetaches() throws Exception {
+        long t = openFull();
+        log.event("Support", "first run");
+        hub.tick(t + 1);
+        log.close();
+        long t2 = Fake.settle(hub, t + 2);
+        List<String> out = a.say("HOWDY");
+        assertEquals(1, out.size());                                     // no run: no events
+        assertTrue(describe(out.get(0)).isNull("run"));
+        log = MatchLog.open(tmp.getRoot(), "Qual2 Auto", RunInfo.of("BLUE", "b43"));
+        log.event("Support", "second run");
+        hub.tick(t2 + 1);
+        Fake late = new Fake(hub, tmp.getRoot());
+        out = late.say("HOWDY");
+        assertEquals(2, out.size());
+        assertEquals("Qual2 Auto", describe(out.get(0)).getJSONObject("run").getString("opMode"));
+        assertTrue(out.get(1), out.get(1).endsWith(" Support: second run"));
     }
 
     @Test public void phaseChangesArePushedAsRun() throws Exception {

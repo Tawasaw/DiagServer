@@ -431,12 +431,50 @@ public final class MatchLog implements Closeable {
     }
 
     static String meta(String unit, Policy policy) {
+        return meta(unit, policy, -1);
+    }
+
+    /** The entry metadata JSON: unit, policy, and {@code decimals} unless it is negative (not set). */
+    static String meta(String unit, Policy policy, int decimals) {
         StringBuilder b = new StringBuilder("{");
         RunInfo.quote(b, "unit").append(':');
         RunInfo.quote(b, unit == null ? "" : unit).append(',');
         RunInfo.quote(b, "policy").append(':');
         RunInfo.quote(b, policy.label);
+        if (decimals >= 0) RunInfo.quote(b.append(','), "decimals").append(':').append(decimals);
         return b.append('}').toString();
+    }
+
+    /**
+     * A number as diaglib writes it in event text (Tune events, the STOP summary): the shortest decimal that
+     * is the same value, without float noise. A value that is exactly a {@code float} gets the shortest
+     * decimal within that float's precision ({@code 0.05f} is {@code 0.05}, not 0.05000000074505806); one on
+     * the REV Hub's 16.16 fixed-point grid (multiples of 1/65536, how PIDF gains come back) is snapped to
+     * within half a step ({@code 0.0500030517578125} is {@code 0.05}, {@code 12.199996948242188} is
+     * {@code 12.2}); any other double is its shortest round-trip form ({@code 0.012}, {@code 1/3} is
+     * {@code 0.3333333333333333}). Whole numbers have no ".0" ({@code 4500}); {@code NaN}, {@code Infinity}
+     * and {@code -Infinity} as in Java. Use it in your own events too. The file always keeps the exact value.
+     */
+    public static String format(double v) {
+        if (Double.isNaN(v)) return "NaN";
+        if (Double.isInfinite(v)) return v > 0 ? "Infinity" : "-Infinity";
+        if (v == Math.rint(v) && Math.abs(v) < 1e15) return Long.toString((long) v);
+        double size = Math.abs(v), noise = 0;                          // 0: exactly this double
+        if ((double) (float) v == v) noise = Math.ulp((float) v) / 2.0;   // a float: anything that rounds to it
+        double steps = v * 65536;
+        if (steps == Math.rint(steps)) noise = Math.max(noise, Math.min(0x1p-17, size * 1e-4));   // 16.16
+        java.math.BigDecimal exact = new java.math.BigDecimal(v);
+        for (int digits = 1; digits < 17; digits++) {
+            java.math.BigDecimal r = exact.round(new java.math.MathContext(digits, java.math.RoundingMode.HALF_EVEN));
+            if (Math.abs(r.doubleValue() - v) <= noise) return text(r);
+        }
+        return text(exact.round(new java.math.MathContext(17, java.math.RoundingMode.HALF_EVEN)));
+    }
+
+    /** Plain digits ("0.05", "0.0000123"), or an exponent for tiny values ("1.5E-8"). */
+    private static String text(java.math.BigDecimal r) {
+        java.math.BigDecimal d = r.stripTrailingZeros();
+        return d.scale() <= 0 ? d.toPlainString() : d.toString();
     }
 
     // ---- Events, phase, tuning -------------------------------------------------------------------------
@@ -724,7 +762,7 @@ public final class MatchLog implements Closeable {
                 if (t instanceof Command) continue;     // a command's last value says nothing about the run
                 String value;
                 try {
-                    value = String.valueOf(t.get());
+                    value = format(t.get());
                 } catch (RuntimeException e) {    // a robot getter must never stop the log from closing
                     value = "unreadable (" + e + ")";
                 }
@@ -831,12 +869,16 @@ public final class MatchLog implements Closeable {
 
     /** A declared channel. Subclasses hold the latest value for the live server. */
     public abstract static class Channel {
+        /** The most {@code decimals(n)} accepts. */
+        public static final int MAX_DECIMALS = 15;
+
         final MatchLog log;
         final int id;
         final String name, type, unit;
         final Policy policy;
         boolean written;
         private long lastWriteNs;
+        private volatile int decimals = -1;
 
         Channel(MatchLog log, String name, String type, String unit, Policy policy) {
             this.log = log;
@@ -852,6 +894,22 @@ public final class MatchLog implements Closeable {
         public final String type() { return type; }
         public final String unit() { return unit; }
         public final Policy policy() { return policy; }
+
+        /** The display precision set with {@code decimals(n)}, or -1 when none was set. */
+        public final int decimals() { return decimals; }
+
+        /**
+         * A display hint: show this many digits after the decimal point. Goes into the entry's metadata and the
+         * live DESCRIBE; values are logged in full either way. Clamped to [0, {@link #MAX_DECIMALS}].
+         */
+        final void setDecimals(int n) {
+            int d = Math.max(0, Math.min(MAX_DECIMALS, n));
+            synchronized (this) {
+                if (d == decimals || log.closed) return;
+                decimals = d;
+                log.ring.metadata(id, meta(unit, policy, d));
+            }
+        }
 
         /** The first path part: "/Turret/TargetDeg" is in group "Turret". */
         public final String group() {
@@ -903,6 +961,15 @@ public final class MatchLog implements Closeable {
         public double get() { return latest; }
         @Override public boolean hasValue() { return hasValue; }
         @Override public String latestText() { return hasValue ? String.valueOf(latest) : ""; }
+
+        /**
+         * Show this many digits after the point (a display hint for dashboards: values are logged in full).
+         * Call it right where the channel is declared: {@code log.number("/Pinpoint/YawScalar", "").decimals(6)}.
+         */
+        public Number decimals(int n) {
+            setDecimals(n);
+            return this;
+        }
     }
 
     public static final class Flag extends Channel {
@@ -1004,6 +1071,13 @@ public final class MatchLog implements Closeable {
         public double x() { return x; }
         public double y() { return y; }
         public double heading() { return heading; }
+
+        /** Show x and y (and heading) with this many digits after the point; see {@link Number#decimals(int)}. */
+        public Pose decimals(int n) {
+            setDecimals(n);
+            return this;
+        }
+
         @Override public boolean hasValue() { return !Double.isNaN(x); }
         @Override public String latestText() { return Double.isNaN(x) ? "" : x + "," + y + "," + heading; }
     }
@@ -1085,6 +1159,12 @@ public final class MatchLog implements Closeable {
             return s.v.length / 3;
         }
 
+        /** Show each pose's numbers with this many digits after the point; see {@link Number#decimals(int)}. */
+        public Poses decimals(int n) {
+            setDecimals(n);
+            return this;
+        }
+
         @Override public boolean hasValue() { return latest != null; }
 
         /** {@code x;y;heading} for each pose, separated by {@code |} ("" for none). */
@@ -1135,6 +1215,12 @@ public final class MatchLog implements Closeable {
         /** {@link #NUMBER} or {@link #COMMAND}. */
         public String kind() { return NUMBER; }
 
+        /** Show this many digits after the point; see {@link Number#decimals(int)}. */
+        public Tunable decimals(int n) {
+            setDecimals(n);
+            return this;
+        }
+
         /** Changes the value if tuning is allowed and it is within limits; logs it and a Tune event. */
         public Result apply(double v) {
             Result r = check(v);
@@ -1142,7 +1228,7 @@ public final class MatchLog implements Closeable {
             double was = get();
             setter.accept(v);
             record(v);
-            log.event("Tune", name + " = " + v + " (was " + was + ")");
+            log.event("Tune", name + " = " + format(v) + " (was " + format(was) + ")");
             return Result.OK;
         }
 
@@ -1196,6 +1282,11 @@ public final class MatchLog implements Closeable {
         }
 
         @Override public String kind() { return COMMAND; }
+
+        @Override public Command decimals(int n) {
+            setDecimals(n);
+            return this;
+        }
 
         /** The last value applied (NaN before the first). */
         @Override public double get() { return latest; }
