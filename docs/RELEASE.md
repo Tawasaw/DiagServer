@@ -84,7 +84,6 @@ Then change "1.0.0 (not released yet)" in `CHANGELOG.md` to the release date, an
 
 ## Before the first release, check
 
-- The POM's project URLs in `gradle.properties` (`POM_URL`, `POM_SCM_URL`, `POM_SCM_CONNECTION`:
-  `Itkan-silicon-valley/DiagServer`; `POM_SCM_DEV_CONNECTION`: `Eclipse-30618/DiagServer`) differ from the git
-  remote (`github.com/Tawasaw/DiagServer`). Make them the repository's real home; Maven Central shows them.
+- The POM's project URLs in `gradle.properties` point at the repository's home, `github.com/Tawasaw/DiagServer`
+  (set 2026-12-21; Maven Central shows them).
 - `POM_DESCRIPTION` describes 1.0 (match logging and live diagnostics), not the old schema bus.
