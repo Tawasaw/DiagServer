@@ -229,6 +229,62 @@ public final class MatchLogTest {
         log.close();
     }
 
+    @Test public void decimalsIsADisplayHintInTheChannelsMetadata() throws Exception {
+        MatchLog log = open();
+        MatchLog.Number yaw = log.number("/Init/Pinpoint/YawScalar", "").decimals(6);
+        MatchLog.Number plain = log.number("/Turret/TargetDeg", "deg");
+        MatchLog.Pose pose = log.pose("/Odometry/Robot").decimals(3);
+        MatchLog.Poses path = log.poses("/Auto/Path").decimals(2);
+        final double[] p = {0.2};
+        MatchLog.Tunable t = log.tunable("/Shooter/P", "", 0, 1, () -> p[0], v -> p[0] = v).decimals(4);
+        MatchLog.Command c = log.command("/Lab/Beat", "", 0, 10, v -> {}).decimals(0);
+        MatchLog.Number wide = log.number("/Wide", "").decimals(99);       // clamped, never throws
+        assertSame(yaw, log.number("/Init/Pinpoint/YawScalar", ""));
+        assertEquals(6, yaw.decimals());
+        assertEquals(-1, plain.decimals());
+        assertEquals(MatchLog.Channel.MAX_DECIMALS, wide.decimals());
+        assertEquals(0, log.number("/Narrow", "").decimals(-3).decimals());
+        yaw.set(1.00146);
+        pose.set(1, 2, 3);
+        log.close();
+        WpiLogTestReader r = read(log);
+        assertEquals("{\"unit\":\"\",\"policy\":\"every loop\",\"decimals\":6}",
+                r.entries.get("/Init/Pinpoint/YawScalar").metadata);
+        assertEquals("{\"unit\":\"deg\",\"policy\":\"every loop\"}", r.entries.get("/Turret/TargetDeg").metadata);
+        assertEquals(3, new JSONObject(r.entries.get("/Odometry/Robot").metadata).getInt("decimals"));
+        assertEquals(2, new JSONObject(r.entries.get("/Auto/Path").metadata).getInt("decimals"));
+        assertEquals(4, new JSONObject(r.entries.get("/Shooter/P").metadata).getInt("decimals"));
+        assertEquals(0, new JSONObject(r.entries.get("/Lab/Beat").metadata).getInt("decimals"));
+        assertEquals("max 1 Hz", new JSONObject(r.entries.get("/Lab/Beat").metadata).getString("policy"));
+        assertEquals(1.00146, r.only("/Init/Pinpoint/YawScalar").asDouble(), 0);   // the value is kept in full
+        assertEquals(4, t.decimals());
+        assertEquals(0, c.decimals());
+    }
+
+    /** Whether the part of the file saved so far has started {@code name}. */
+    private static boolean saved(MatchLog log, String name) {
+        try {
+            return read(log).entries.containsKey(name);
+        } catch (Exception notYet) {
+            return false;                                                  // nothing saved yet
+        }
+    }
+
+    @Test public void decimalsSetAfterTheStartWasWrittenFollowsAsASetMetadataRecord() throws Exception {
+        MatchLog log = open();
+        MatchLog.Number n = log.number("/Late", "in");
+        n.set(1);
+        long until = System.nanoTime() + 2_000_000_000L;
+        while (!saved(log, "/Late") && System.nanoTime() < until) Thread.sleep(20);   // saved every 250 ms
+        assertTrue(saved(log, "/Late"));
+        n.decimals(2);
+        n.decimals(2);                                                     // the same again: nothing more
+        log.close();
+        WpiLogTestReader.Entry e = read(log).entries.get("/Late");
+        assertEquals("{\"unit\":\"in\",\"policy\":\"every loop\",\"decimals\":2}", e.metadata);
+        assertEquals(1, e.metadataChanges);
+    }
+
     @Test public void channelsAreListedInOrderWithTheirGroup() {
         MatchLog log = open();
         log.number("/Turret/TargetDeg", "deg");

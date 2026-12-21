@@ -16,7 +16,11 @@ import java.util.Map;
 public final class WpiLogTestReader {
     public static final class Entry {
         public final int id;
-        public final String name, type, metadata;
+        public final String name, type;
+        /** The latest: from the start record, then from each set-metadata record. */
+        public String metadata;
+        /** How many set-metadata records changed it after the start. */
+        public int metadataChanges;
         boolean finished;
 
         Entry(int id, String name, String type, String metadata) {
@@ -90,6 +94,11 @@ public final class WpiLogTestReader {
                     entries.put(e.name, e);
                 } else if (kind == 1) {
                     byId.get(target).finished = true;
+                } else if (kind == 2) {
+                    Entry e = byId.get(target);
+                    if (e == null) throw new IllegalStateException("metadata for an entry never started: " + target);
+                    e.metadata = new String(payload, 9, p.getInt(5), StandardCharsets.UTF_8);
+                    e.metadataChanges++;
                 }
                 continue;
             }

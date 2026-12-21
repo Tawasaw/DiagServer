@@ -123,6 +123,21 @@ public final class SessionTest {
         assertFalse(p.getBoolean("readonly"));
     }
 
+    @Test public void describeGivesDecimalsOnlyForChannelsThatSetThem() throws Exception {
+        open();
+        log.number("/Init/Pinpoint/YawScalar", "").decimals(6);
+        log.number("/Turret/AngleDeg", "deg");
+        log.pose("/Odometry/Robot").decimals(3);
+        Fake.settle(hub, log.startNanos() + 1_000_000);
+        String line = a.reply("HOWDY");
+        assertTrue(line, line.contains("{\"name\":\"/Init/Pinpoint/YawScalar\",\"type\":\"double\",\"unit\":\"\",\"group\":\"Init\",\"policy\":\"every loop\",\"decimals\":6}"));
+        JSONArray ch = describe(line).getJSONArray("channels");
+        assertEquals(6, ch.getJSONObject(1).getInt("decimals"));
+        assertFalse(ch.getJSONObject(2).has("decimals"));
+        assertEquals(3, ch.getJSONObject(3).getInt("decimals"));
+        assertFalse(ch.getJSONObject(0).has("decimals"));
+    }
+
     @Test public void initialStaysTheDeclaredValueWhileValueFollowsChanges() throws Exception {
         openFull();
         assertEquals("OK", a.reply("SET /Shooter/P=0.5"));

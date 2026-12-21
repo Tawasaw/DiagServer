@@ -336,6 +336,8 @@ final class Session implements LiveHub.Client {
             Json.str(Json.key(b, "unit"), c.unit());
             Json.str(Json.key(b, "group"), c.group());
             Json.str(Json.key(b, "policy"), c.policy().toString());
+            int decimals = c.decimals();
+            if (decimals >= 0) Json.key(b, "decimals").append(decimals);
             b.append('}');
         }
         b.append(']');

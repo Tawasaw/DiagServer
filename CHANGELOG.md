@@ -15,6 +15,9 @@ YAML-schema bus of 0.5 and protocol version 2 are gone.
   `Policy.EVERY_LOOP`, `Policy.ON_CHANGE` or `Policy.maxHz(n)`; events; `RunInfo` run information in the file
   header and `/Metadata/*`; `/Robot/Phase`; AdvantageKit's `/DriverStation/*` and `/SystemStats/EpochTimeMicros`
   keys; `/Logger/*` totals at STOP. `MatchLog.open(RunInfo)` for NextFTC.
+- **Display precision**: `decimals(n)` on numbers, poses, pose arrays, tunables and commands
+  (`log.number("/Init/Pinpoint/YawScalar", "").decimals(6)`), a hint in the entry's metadata (`"decimals":6`)
+  and in `DESCRIBE`'s `channels[]`; values are logged in full.
 - **Tunables** (`log.tunable(...)`): live-editable numbers with limits, every change logged; `initial` (the
   declared value) and `kind` in `DESCRIBE`.
 - **Commands** (`log.command(...)`): for values sent again and again (heartbeats, jogging); logged as

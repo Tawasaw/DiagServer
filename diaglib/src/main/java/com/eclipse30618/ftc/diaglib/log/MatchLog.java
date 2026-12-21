@@ -431,11 +431,17 @@ public final class MatchLog implements Closeable {
     }
 
     static String meta(String unit, Policy policy) {
+        return meta(unit, policy, -1);
+    }
+
+    /** The entry metadata JSON: unit, policy, and {@code decimals} unless it is negative (not set). */
+    static String meta(String unit, Policy policy, int decimals) {
         StringBuilder b = new StringBuilder("{");
         RunInfo.quote(b, "unit").append(':');
         RunInfo.quote(b, unit == null ? "" : unit).append(',');
         RunInfo.quote(b, "policy").append(':');
         RunInfo.quote(b, policy.label);
+        if (decimals >= 0) RunInfo.quote(b.append(','), "decimals").append(':').append(decimals);
         return b.append('}').toString();
     }
 
@@ -831,12 +837,16 @@ public final class MatchLog implements Closeable {
 
     /** A declared channel. Subclasses hold the latest value for the live server. */
     public abstract static class Channel {
+        /** The most {@code decimals(n)} accepts. */
+        public static final int MAX_DECIMALS = 15;
+
         final MatchLog log;
         final int id;
         final String name, type, unit;
         final Policy policy;
         boolean written;
         private long lastWriteNs;
+        private volatile int decimals = -1;
 
         Channel(MatchLog log, String name, String type, String unit, Policy policy) {
             this.log = log;
@@ -852,6 +862,22 @@ public final class MatchLog implements Closeable {
         public final String type() { return type; }
         public final String unit() { return unit; }
         public final Policy policy() { return policy; }
+
+        /** The display precision set with {@code decimals(n)}, or -1 when none was set. */
+        public final int decimals() { return decimals; }
+
+        /**
+         * A display hint: show this many digits after the decimal point. Goes into the entry's metadata and the
+         * live DESCRIBE; values are logged in full either way. Clamped to [0, {@link #MAX_DECIMALS}].
+         */
+        final void setDecimals(int n) {
+            int d = Math.max(0, Math.min(MAX_DECIMALS, n));
+            synchronized (this) {
+                if (d == decimals || log.closed) return;
+                decimals = d;
+                log.ring.metadata(id, meta(unit, policy, d));
+            }
+        }
 
         /** The first path part: "/Turret/TargetDeg" is in group "Turret". */
         public final String group() {
@@ -903,6 +929,15 @@ public final class MatchLog implements Closeable {
         public double get() { return latest; }
         @Override public boolean hasValue() { return hasValue; }
         @Override public String latestText() { return hasValue ? String.valueOf(latest) : ""; }
+
+        /**
+         * Show this many digits after the point (a display hint for dashboards: values are logged in full).
+         * Call it right where the channel is declared: {@code log.number("/Pinpoint/YawScalar", "").decimals(6)}.
+         */
+        public Number decimals(int n) {
+            setDecimals(n);
+            return this;
+        }
     }
 
     public static final class Flag extends Channel {
@@ -1004,6 +1039,13 @@ public final class MatchLog implements Closeable {
         public double x() { return x; }
         public double y() { return y; }
         public double heading() { return heading; }
+
+        /** Show x and y (and heading) with this many digits after the point; see {@link Number#decimals(int)}. */
+        public Pose decimals(int n) {
+            setDecimals(n);
+            return this;
+        }
+
         @Override public boolean hasValue() { return !Double.isNaN(x); }
         @Override public String latestText() { return Double.isNaN(x) ? "" : x + "," + y + "," + heading; }
     }
@@ -1085,6 +1127,12 @@ public final class MatchLog implements Closeable {
             return s.v.length / 3;
         }
 
+        /** Show each pose's numbers with this many digits after the point; see {@link Number#decimals(int)}. */
+        public Poses decimals(int n) {
+            setDecimals(n);
+            return this;
+        }
+
         @Override public boolean hasValue() { return latest != null; }
 
         /** {@code x;y;heading} for each pose, separated by {@code |} ("" for none). */
@@ -1134,6 +1182,12 @@ public final class MatchLog implements Closeable {
         public double initial() { return initial; }
         /** {@link #NUMBER} or {@link #COMMAND}. */
         public String kind() { return NUMBER; }
+
+        /** Show this many digits after the point; see {@link Number#decimals(int)}. */
+        public Tunable decimals(int n) {
+            setDecimals(n);
+            return this;
+        }
 
         /** Changes the value if tuning is allowed and it is within limits; logs it and a Tune event. */
         public Result apply(double v) {
@@ -1196,6 +1250,11 @@ public final class MatchLog implements Closeable {
         }
 
         @Override public String kind() { return COMMAND; }
+
+        @Override public Command decimals(int n) {
+            setDecimals(n);
+            return this;
+        }
 
         /** The last value applied (NaN before the first). */
         @Override public double get() { return latest; }

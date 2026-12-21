@@ -108,6 +108,12 @@ log.event("Support", "pose reset in the audience-wall corner");   // on /Events,
   Pass one as the last argument: `Policy.EVERY_LOOP`, `Policy.ON_CHANGE` (the first call always writes), or
   `Policy.maxHz(n)` (at most n writes a second; keep calling `set()` every loop and the latest gets written).
   Example: `log.number("/Vision/RangeIn", "in", Policy.maxHz(20))`.
+- **Decimals** (optional, a display hint): `log.number("/Init/Pinpoint/YawScalar", "").decimals(6)` asks
+  dashboards to show 6 digits after the point. It returns the handle, so chain it onto the declaration; values
+  are still logged in full. Numbers, poses, pose arrays, tunables and commands have it (0 to 15). It goes into
+  the entry's metadata (`{"unit":"","policy":"every loop","decimals":6}`) and the live `DESCRIBE`. Call it right
+  where you declare the channel: the start record then carries it; later, the file gets a WPILOG set-metadata
+  record instead.
 - **Poses** are WPILib's `Pose2d` struct, AdvantageScope's convention: x and y in meters, heading in radians
   counter-clockwise. A pose array (`struct:Pose2d[]`) is the structs back to back; use it for a planned path,
   Auto targets or the tags a camera sees. AdvantageScope draws both on its 2D and 3D fields.

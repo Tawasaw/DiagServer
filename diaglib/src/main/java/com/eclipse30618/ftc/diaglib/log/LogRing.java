@@ -55,10 +55,14 @@ final class LogRing {
     private volatile int epochId;                 // /SystemStats/EpochTimeMicros, written by the writer each second
     private volatile Runnable housekeeping;       // run by the writer about every 100 ms (MatchLog's off-loop checks)
 
-    /** An entry to start, in id order; {@code schema} is set for struct schema entries. */
+    /**
+     * An entry to start, in id order; {@code schema} is set for struct schema entries. With a null {@code name}
+     * it is a metadata change for an entry already started (a WPILOG set-metadata record).
+     */
     private static final class Start {
         final int id;
-        final String name, type, metadata;
+        final String name, type;
+        String metadata;                  // under lock until drained: a metadata change before then replaces it
         final byte[] schema;
         final long ns;
 
@@ -101,6 +105,27 @@ final class LogRing {
             int id = nextId++;
             starts.add(new Start(id, name, type, metadata == null ? "" : metadata, schema, ns));
             return id;
+        }
+    }
+
+    /**
+     * Changes entry {@code id}'s metadata. While its start is still queued (the usual case: right after it was
+     * declared) the start record itself gets the new metadata; once it is written, a set-metadata record follows
+     * it. Never dropped; ignored once closing.
+     */
+    void metadata(int id, String metadata) {
+        long ns = System.nanoTime();
+        String m = metadata == null ? "" : metadata;
+        synchronized (lock) {
+            if (closing) return;
+            for (int i = starts.size() - 1; i >= 0; i--) {
+                Start s = starts.get(i);
+                if (s.id == id) {
+                    s.metadata = m;               // its start (or its last change) isn't written yet
+                    return;
+                }
+            }
+            starts.add(new Start(id, null, null, m, null, ns));
         }
     }
 
@@ -167,8 +192,12 @@ final class LogRing {
                     starts.clear();
                 }
                 for (Start s : newStarts) {
-                    if (s.id >= wpi.length) wpi = Arrays.copyOf(wpi, s.id * 2);
                     long us = us(s.ns);
+                    if (s.name == null) {
+                        if (s.id < wpi.length && wpi[s.id] != 0) log.setMetadata(wpi[s.id], s.metadata, us);
+                        continue;
+                    }
+                    if (s.id >= wpi.length) wpi = Arrays.copyOf(wpi, s.id * 2);
                     wpi[s.id] = log.startEntry(s.name, s.type, s.metadata, us);
                     if (s.schema != null) log.appendRaw(wpi[s.id], s.schema, us);
                 }

@@ -199,6 +199,7 @@ A change of a value (a tunable, the phase) does not change the revision: `TUNE` 
   "channels": [
     {"name": "/Robot/Phase", "type": "string", "unit": "", "group": "Robot", "policy": "on change"},
     {"name": "/Turret/AngleDeg", "type": "double", "unit": "deg", "group": "Turret", "policy": "every loop"},
+    {"name": "/Init/Pinpoint/YawScalar", "type": "double", "unit": "", "group": "Init", "policy": "every loop", "decimals": 6},
     {"name": "/Shot/Ready", "type": "boolean", "unit": "", "group": "Shot", "policy": "on change"},
     {"name": "/Odometry/Robot", "type": "struct:Pose2d", "unit": "m", "group": "Odometry", "policy": "every loop"},
     {"name": "/Auto/Path", "type": "struct:Pose2d[]", "unit": "m", "group": "Auto", "policy": "on change"},
@@ -236,6 +237,7 @@ A change of a value (a tunable, the phase) does not change the revision: `TUNE` 
 | `channels[].unit` | Free text (`deg`, `in`, `m` for poses), `""` if none |
 | `channels[].group` | The first part of the name (`/Turret/AngleDeg` is in `Turret`); `""` for a name with no `/` inside. Dashboards draw one chart per group by default |
 | `channels[].policy` | When the file gets a value: `every loop`, `on change` or `max N Hz`. Live `DATA` is sampled regardless |
+| `channels[].decimals` | Only when the OpMode set one (`.decimals(n)`): show the value with `n` digits after the point (0–15). A display hint; `DATA` and the file keep every digit. The same `decimals` is in the WPILOG entry's metadata JSON |
 | `tunables` | The live-editable numbers and the commands, in declaration order (each is also in `channels`) |
 | `tunables[].kind` | `number` (an ordinary tunable: every change logged and pushed as `TUNE`) or `command` (see [Commands](#commands)) |
 | `tunables[].min`, `max` | Inclusive limits (`null` for an infinite limit) |
